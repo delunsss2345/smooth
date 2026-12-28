@@ -420,6 +420,7 @@ pub struct State {
     pub month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
+    pub input_language: String,
     pub results: Vec<Hit>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
@@ -503,6 +504,7 @@ impl State {
             month: false,
             drafts: Default::default(),
             field: None,
+            input_language: String::new(),
             results: vec![],
             clips: vec![],
             sort: Sort::All,
