@@ -94,6 +94,18 @@ pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
     h
 }
 
+/// Device Manager is not always listed in AppsFolder.
+fn device_manager(q: &str, hits: &[Hit]) -> Option<Hit> {
+    let name = tr("Device Manager");
+    let score = [name, "Device Manager", "devmgmt.msc"].iter().filter_map(|alias| search::score(q, alias)).max()?;
+    if score < 300 || hits.iter().any(|h| h.title.eq_ignore_ascii_case(name)) {
+        return None;
+    }
+    let root = std::env::var("SystemRoot").ok()?;
+    let path = format!(r"{root}\System32\devmgmt.msc");
+    Some(hit(name, "devmgmt.msc", IconRef::Glyph(g::SETTINGS), tr("Command"), Act::Url(path), score - 30))
+}
+
 /// Everything that can be answered at once. Files arrive later, from `file_hit`.
 pub fn results(st: &State, query: &str) -> Vec<Hit> {
     let q = query.trim();
@@ -142,6 +154,9 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
         }
     }
+    if let Some(tool) = device_manager(q, &v) {
+        v.push(tool);
+    }
     for (name, url, glyph) in PAGES {
         if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
             v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), Act::Url(url.to_string()), s - 45));
@@ -184,6 +199,14 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| smooth_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
         st
+    }
+    #[test]
+    fn device_manager_is_available_without_a_shortcut() {
+        let st = state();
+        let path = format!(r"{}\System32\devmgmt.msc", std::env::var("SystemRoot").unwrap());
+        for q in ["device manager", "devmgmt", "devmgmt.msc"] {
+            assert!(results(&st, q).iter().any(|h| matches!(&h.act, Act::Url(u) if u == &path)), "{q}");
+        }
     }
     #[test]
     fn the_obvious_answer_comes_first() {

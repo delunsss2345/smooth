@@ -207,6 +207,7 @@ Settings = Beállítások
 Open window = Nyitott ablak
 Open in the browser = Megnyitás böngészőben
 Search with {} = Keresés itt: {}
+Device Manager = Eszközkezelő
 Display = Kijelző
 Bluetooth and devices = Bluetooth és eszközök
 Wi-Fi = Wi-Fi

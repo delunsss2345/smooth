@@ -210,6 +210,7 @@ Settings = Cài đặt
 Open window = Cửa sổ đang mở
 Open in the browser = Mở trong trình duyệt
 Search with {} = Tìm kiếm với {}
+Device Manager = Trình quản lý Thiết bị
 Display = Màn hình
 Bluetooth and devices = Bluetooth và các thiết bị
 Wi-Fi = Wi-Fi

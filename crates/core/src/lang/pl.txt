@@ -206,6 +206,7 @@ Settings = Ustawienia
 Open window = Otwarte okno
 Open in the browser = Otwórz w przeglądarce
 Search with {} = Szukaj w {}
+Device Manager = Menedżer urządzeń
 Display = Ekran
 Bluetooth and devices = Bluetooth i urządzenia
 Wi-Fi = Wi-Fi

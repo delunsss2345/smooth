@@ -209,6 +209,7 @@ Settings = 設定
 Open window = 開啟的視窗
 Open in the browser = 在瀏覽器中開啟
 Search with {} = 搜尋引擎： {}
+Device Manager = 裝置管理員
 Display = 顯示器
 Bluetooth and devices = 藍牙與裝置
 Wi-Fi = Wi-Fi

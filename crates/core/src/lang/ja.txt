@@ -209,6 +209,7 @@ Settings = 設定
 Open window = 開いているウィンドウ
 Open in the browser = ブラウザーで開く
 Search with {} = {} で検索
+Device Manager = デバイス マネージャー
 Display = ディスプレイ
 Bluetooth and devices = Bluetoothとデバイス
 Wi-Fi = Wi-Fi
