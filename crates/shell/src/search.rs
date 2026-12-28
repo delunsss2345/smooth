@@ -201,14 +201,6 @@ mod tests {
         st
     }
     #[test]
-    fn device_manager_is_available_without_a_shortcut() {
-        let st = state();
-        let path = format!(r"{}\System32\devmgmt.msc", std::env::var("SystemRoot").unwrap());
-        for q in ["device manager", "devmgmt", "devmgmt.msc"] {
-            assert!(results(&st, q).iter().any(|h| matches!(&h.act, Act::Url(u) if u == &path)), "{q}");
-        }
-    }
-    #[test]
     fn the_obvious_answer_comes_first() {
         let st = state();
         let first = |q: &str| results(&st, q)[0].title.clone();
@@ -281,5 +273,21 @@ mod tests {
         let after = refresh(&st, "notep", &prev);
         assert!(!after.iter().any(|h| matches!(&h.act, Act::Launch(id) if id == "notepad")));
         assert!(after.iter().any(|h| matches!(&h.icon, IconRef::File(p) if p == r"C:\notes.txt")));
+    }
+    #[test]
+    fn device_manager_is_available_without_a_shortcut() {
+        let st = state();
+        let path = format!(r"{}\System32\devmgmt.msc", std::env::var("SystemRoot").unwrap());
+        for q in ["device manager", "devmgmt", "devmgmt.msc"] {
+            assert!(results(&st, q).iter().any(|h| matches!(&h.act, Act::Url(u) if u == &path)), "{q}");
+        }
+    }
+    #[test]
+    fn a_device_manager_shortcut_takes_precedence() {
+        let mut st = state();
+        st.apps.push(smooth_platform::apps::App { id: "devices".into(), name: tr("Device Manager").into(), ..Default::default() });
+        let hits = results(&st, tr("Device Manager"));
+        assert!(hits.iter().any(|h| matches!(&h.act, Act::Launch(id) if id == "devices")));
+        assert_eq!(hits.iter().filter(|h| h.title == tr("Device Manager")).count(), 1);
     }
 }
