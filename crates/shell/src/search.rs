@@ -143,7 +143,14 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         }
     }
     for (name, url, glyph) in PAGES {
-        if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
+        let aliases: &[&str] = match *url {
+            "ms-settings:personalization-colors" => &["dark mode", "light mode", "Dunkelmodus", "dunkler Modus", "heller Modus"],
+            "ms-settings:display" => &["screen resolution", "Bildschirmauflösung", "display scaling", "Skalierung"],
+            "ms-settings:sound" => &["volume mixer", "Lautstärkemixer"],
+            _ => &[],
+        };
+        let alias = aliases.iter().filter_map(|a| search::score(q, a)).max().map(|s| s - 25);
+        if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)).max(alias) {
             v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), Act::Url(url.to_string()), s - 45));
         }
     }
@@ -184,6 +191,20 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| smooth_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
         st
+    }
+    #[test]
+    fn settings_aliases_find_one_page_even_when_two_names_match() {
+        let st = state();
+        for (q, page) in [
+            ("dark mode", "personalization-colors"),
+            ("Dunkelmodus", "personalization-colors"),
+            ("Bildschirmauflösung", "display"),
+            ("display", "display"),
+            ("Lautstärkemixer", "sound"),
+        ] {
+            let url = format!("ms-settings:{page}");
+            assert_eq!(results(&st, q).iter().filter(|h| matches!(&h.act, Act::Url(u) if u == &url)).count(), 1, "{q}");
+        }
     }
     #[test]
     fn the_obvious_answer_comes_first() {
