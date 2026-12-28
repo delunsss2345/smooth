@@ -68,6 +68,7 @@ pub enum Menu {
     Power,
     /// The languages to choose from.
     Language,
+    SearchEngine,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
