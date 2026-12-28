@@ -55,7 +55,7 @@ pub enum Msg {
     Towns(Vec<Town>),
     Events(Vec<Event>),
     Github(Vec<(Date, u8, u32)>),
-    Limits(Vec<Plan>, Found),
+    Limits(Box<Readings>),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
     Fetched(f32),
@@ -404,6 +404,67 @@ pub fn agents(link: &Link) {
         link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r))));
     });
 }
+type Regular = (Vec<Plan>, Vec<Vec<Plan>>, Found);
+
+/// File changes reuse the last network and provider readings. A slow refresh must not
+/// put back the previous contents of a file that changed while it was being read.
+pub struct Readings {
+    sources: Vec<String>,
+    at: Instant,
+    files: Vec<Vec<Plan>>,
+    regular: Option<Regular>,
+}
+impl Readings {
+    fn local(sources: &[String]) -> Self {
+        let at = Instant::now();
+        let mut files = vec![];
+        for s in sources.iter().filter(|s| !s.starts_with("https://")) {
+            files.push(std::fs::read_to_string(s).map(|t| usage::own(&t, s, age(s.as_ref()).unwrap_or(0))).unwrap_or_default());
+        }
+        Self { sources: sources.to_vec(), at, files, regular: None }
+    }
+
+    pub fn update(mut self, previous: &mut Option<Self>, sources: &[String]) -> Option<(Vec<Plan>, Found)> {
+        if self.sources != sources {
+            return None;
+        }
+        if let Some(old) = previous.take().filter(|old| old.sources == sources) {
+            if old.at > self.at {
+                self.files = old.files;
+                self.at = old.at;
+            }
+            if self.regular.is_none() {
+                self.regular = old.regular;
+            }
+        }
+        let current = previous.insert(self);
+        let (mut all, remote, mut found) = current.regular.clone()?;
+        let mut files = current.files.iter();
+        let mut web = remote.iter();
+        for s in sources {
+            let plans = if s.starts_with("https://") { web.next()? } else { files.next()? };
+            found.own.push(plans.len());
+            all.extend_from_slice(plans);
+        }
+        all = usage::merge(all);
+        // Claude and Codex first, accounts of one service together.
+        let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
+        all.sort_by_key(|p| match p.id.as_str() {
+            "claude" => 0,
+            "codex" => 1,
+            _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
+        });
+        Some((all, found))
+    }
+}
+
+pub fn watch_limits(link: &Link, sources: &[String]) -> Option<os::apps::FileWatch> {
+    let paths = sources.iter().filter(|s| !s.starts_with("https://")).filter_map(|s| std::path::absolute(s).ok()).collect();
+    let link = link.clone();
+    let sources = sources.to_vec();
+    os::apps::watch_files(paths, move || link.send(Msg::Limits(Box::new(Readings::local(&sources)))))
+}
+
 /// Reads the limits the tools left on this computer, and whatever else the settings name.
 pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
     let (link, cfg) = (link.clone(), cfg.clone());
@@ -426,29 +487,16 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         // It reads all accounts together, so one that stayed behind was removed there.
         let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
         t3.retain(|p| p.seen > newest - 86400);
-        let mut found = Found { codex_since, t3: files.map(|_| t3.len()), claude, own: vec![] };
+        let found = Found { codex_since, t3: files.map(|_| t3.len()), claude, own: vec![] };
         if cfg.t3 {
             all.extend(t3);
         }
-        for s in &cfg.sources {
-            let own = match s.starts_with("https://") {
-                true => usage::own(&fetched(s), s, os::util::now()),
-                false => std::fs::read_to_string(s).map(|t| usage::own(&t, s, age(s.as_ref()).unwrap_or(0))).unwrap_or_default(),
-            };
-            found.own.push(own.len());
-            all.extend(own);
-        }
-        all = usage::merge(all);
-        // Claude and Codex first, accounts of one service together.
-        let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
-        all.sort_by_key(|p| match p.id.as_str() {
-            "claude" => 0,
-            "codex" => 1,
-            _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
-        });
+        let remote = cfg.sources.iter().filter(|s| s.starts_with("https://")).map(|s| usage::own(&fetched(s), s, os::util::now())).collect();
         // A slow custom source may have kept this worker alive across an account switch.
         if home.as_ref().and_then(|p| age(&p.join("auth.json"))) == codex_since {
-            link.send(Msg::Limits(all, found));
+            let mut reading = Readings::local(&cfg.sources);
+            reading.regular = Some((all, remote, found));
+            link.send(Msg::Limits(Box::new(reading)));
         }
     });
 }
@@ -536,4 +584,25 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_change_keeps_remote_accounts_and_survives_a_late_refresh() {
+        let sources = vec!["battery.json".to_string(), "https://example.org/limits".to_string()];
+        let plan = |id: &str| Plan { id: id.into(), maker: id.into(), ..Default::default() };
+        let at = Instant::now();
+        let regular = || Readings { sources: sources.clone(), at, files: vec![vec![plan("old")]], regular: Some((vec![], vec![vec![plan("web")]], Found::default())) };
+        let mut cache = None;
+        regular().update(&mut cache, &sources).unwrap();
+        let changed = Readings { sources: sources.clone(), at: at + Duration::from_secs(1), files: vec![vec![plan("new")]], regular: None };
+        let (all, found) = changed.update(&mut cache, &sources).unwrap();
+        assert_eq!(found.own, [1, 1]);
+        assert_eq!(all, [plan("new"), plan("web")]);
+        assert_eq!(regular().update(&mut cache, &sources).unwrap().0, all);
+        assert!(regular().update(&mut cache, &[]).is_none());
+    }
 }

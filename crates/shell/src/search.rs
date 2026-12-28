@@ -94,6 +94,18 @@ pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
     h
 }
 
+/// Device Manager is not always listed in AppsFolder.
+fn device_manager(q: &str, hits: &[Hit]) -> Option<Hit> {
+    let name = tr("Device Manager");
+    let score = [name, "Device Manager", "devmgmt.msc"].iter().filter_map(|alias| search::score(q, alias)).max()?;
+    if score < 300 || hits.iter().any(|h| h.title.eq_ignore_ascii_case(name)) {
+        return None;
+    }
+    let root = std::env::var("SystemRoot").ok()?;
+    let path = format!(r"{root}\System32\devmgmt.msc");
+    Some(hit(name, "devmgmt.msc", IconRef::Glyph(g::SETTINGS), tr("Command"), Act::Url(path), score - 30))
+}
+
 /// Everything that can be answered at once. Files arrive later, from `file_hit`.
 pub fn results(st: &State, query: &str) -> Vec<Hit> {
     let q = query.trim();
@@ -142,8 +154,18 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
         }
     }
+    if let Some(tool) = device_manager(q, &v) {
+        v.push(tool);
+    }
     for (name, url, glyph) in PAGES {
-        if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
+        let aliases: &[&str] = match *url {
+            "ms-settings:personalization-colors" => &["dark mode", "light mode", "Dunkelmodus", "dunkler Modus", "heller Modus"],
+            "ms-settings:display" => &["screen resolution", "Bildschirmauflösung", "display scaling", "Skalierung"],
+            "ms-settings:sound" => &["volume mixer", "Lautstärkemixer"],
+            _ => &[],
+        };
+        let alias = aliases.iter().filter_map(|a| search::score(q, a)).max().map(|s| s - 25);
+        if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)).max(alias) {
             v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), Act::Url(url.to_string()), s - 45));
         }
     }
@@ -184,6 +206,20 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| smooth_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
         st
+    }
+    #[test]
+    fn settings_aliases_find_one_page_even_when_two_names_match() {
+        let st = state();
+        for (q, page) in [
+            ("dark mode", "personalization-colors"),
+            ("Dunkelmodus", "personalization-colors"),
+            ("Bildschirmauflösung", "display"),
+            ("display", "display"),
+            ("Lautstärkemixer", "sound"),
+        ] {
+            let url = format!("ms-settings:{page}");
+            assert_eq!(results(&st, q).iter().filter(|h| matches!(&h.act, Act::Url(u) if u == &url)).count(), 1, "{q}");
+        }
     }
     #[test]
     fn the_obvious_answer_comes_first() {
@@ -258,5 +294,21 @@ mod tests {
         let after = refresh(&st, "notep", &prev);
         assert!(!after.iter().any(|h| matches!(&h.act, Act::Launch(id) if id == "notepad")));
         assert!(after.iter().any(|h| matches!(&h.icon, IconRef::File(p) if p == r"C:\notes.txt")));
+    }
+    #[test]
+    fn device_manager_is_available_without_a_shortcut() {
+        let st = state();
+        let path = format!(r"{}\System32\devmgmt.msc", std::env::var("SystemRoot").unwrap());
+        for q in ["device manager", "devmgmt", "devmgmt.msc"] {
+            assert!(results(&st, q).iter().any(|h| matches!(&h.act, Act::Url(u) if u == &path)), "{q}");
+        }
+    }
+    #[test]
+    fn a_device_manager_shortcut_takes_precedence() {
+        let mut st = state();
+        st.apps.push(smooth_platform::apps::App { id: "devices".into(), name: tr("Device Manager").into(), ..Default::default() });
+        let hits = results(&st, tr("Device Manager"));
+        assert!(hits.iter().any(|h| matches!(&h.act, Act::Launch(id) if id == "devices")));
+        assert_eq!(hits.iter().filter(|h| h.title == tr("Device Manager")).count(), 1);
     }
 }

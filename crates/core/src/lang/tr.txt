@@ -209,6 +209,7 @@ Settings = Ayarlar
 Open window = Açık pencere
 Open in the browser = Tarayıcıda aç
 Search with {} = Arama motoru: {}
+Device Manager = Aygıt Yöneticisi
 Display = Ekran
 Bluetooth and devices = Bluetooth ve cihazlar
 Wi-Fi = Wi-Fi

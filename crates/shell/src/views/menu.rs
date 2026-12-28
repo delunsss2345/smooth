@@ -102,6 +102,13 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             ]);
             v
         }
+        Menu::SearchEngine => smooth_core::config::Engine::ALL
+            .iter()
+            .map(|&engine| {
+                let act = Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| c.search.engine = engine));
+                i(if st.cfg.search.engine == engine { g::CHECK } else { NONE }, engine.name(), act)
+            })
+            .collect(),
         Menu::Language => {
             let now = st.cfg.general.language.as_str();
             let line = |code: &str, label: &str| {
