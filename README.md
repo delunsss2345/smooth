@@ -100,6 +100,16 @@ To keep a notification-area icon on the bar, open quick settings and choose *Pin
 You can also use *Settings → Bar → Tray icons*. Pinned icons appear together while their apps are running.
 Drag the group to move it. When space runs out, select the count to see the rest in quick settings.
 
+### Seeing a message twice?
+
+Windows can show a banner at the same time as Smooth shows the message in the pill.
+Open *Settings → Notifications* in Smooth and choose which one to keep.
+
+- To keep the pill, click *Open settings* beside *Windows shows its own banners too*. In Windows, select the app
+  that sent the message. Turn off banners for that app and leave notifications in the notification center on.
+  Smooth reads the messages there.
+- To keep the Windows banner, turn off *Show in the pill* in Smooth. *Offer login codes* has its own switch.
+
 ## Your taskbar always comes back
 
 Replacing a part of the system is only acceptable if it can never leave you without one.
