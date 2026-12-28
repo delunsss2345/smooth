@@ -4,17 +4,21 @@ use crate::util::{reg_bytes, reg_keys, reg_text, reg_u32, take};
 use crate::Post;
 use smooth_core::removal::{self, Entries, Entry, Remove};
 use smooth_core::tasks::Shortcut;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::DeleteObject;
 use windows::Win32::Storage::EnhancedStorage::*;
-use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME};
+use windows::Win32::Storage::FileSystem::{
+    FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+};
 use windows::Win32::Storage::Packaging::Appx::{GetStagedPackageOrigin, PackageOrigin, PackageOrigin_Inbox};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::{RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_NAME};
-use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, INFINITE};
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
@@ -535,6 +539,67 @@ fn wait_loop(mut sources: Vec<Source>, stop: Option<HANDLE>, post: Post<()>) {
     }
 }
 
+/// Dropping the subscription wakes the worker, which owns the directory handles.
+pub struct FileWatch(Arc<OwnedHandle>);
+impl Drop for FileWatch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SetEvent(HANDLE(self.0.as_raw_handle()));
+        }
+    }
+}
+
+/// Watch parent directories so replacing a file by rename works as well as writing in place.
+pub fn watch_files(paths: Vec<PathBuf>, mut changed: impl FnMut() + Send + 'static) -> Option<FileWatch> {
+    if paths.is_empty() {
+        return None;
+    }
+    let event = unsafe { CreateEventW(None, true, false, None) }.ok()?;
+    let stop = Arc::new(unsafe { OwnedHandle::from_raw_handle(event.0) });
+    let worker = stop.clone();
+    crate::util::thread("files-watch", move || {
+        let stop = HANDLE(worker.as_raw_handle());
+        let mut dirs: Vec<_> = paths.iter().filter_map(|p| p.parent()).collect();
+        dirs.sort_unstable();
+        dirs.dedup();
+        let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE;
+        let watch = |dir: &Path| {
+            let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(dir.as_os_str()), false, filter) }.ok()?;
+            (!h.is_invalid()).then_some(Source::Dir(h))
+        };
+        // WaitForMultipleObjects takes 64 handles, including the stop event.
+        let mut sources: Vec<_> = dirs.into_iter().filter_map(watch).take(63).collect();
+        let stamp = |p: &Path| {
+            let m = p.metadata().ok()?;
+            Some((m.modified().ok()?, m.len()))
+        };
+        let stamps = || paths.iter().map(|p| stamp(p)).collect::<Vec<_>>();
+        let mut previous = stamps();
+        changed();
+        while !sources.is_empty() {
+            let handles: Vec<_> = std::iter::once(stop).chain(sources.iter().map(Source::handle)).collect();
+            let r = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+            let i = r.0.wrapping_sub(WAIT_OBJECT_0.0 + 1) as usize;
+            if i >= sources.len() {
+                break;
+            }
+            if !sources[i].arm() {
+                sources.remove(i);
+            }
+            // Give a writer time to finish and combine bursts of notifications.
+            if unsafe { WaitForMultipleObjects(&[stop], false, 120) } == WAIT_OBJECT_0 {
+                break;
+            }
+            let current = stamps();
+            if current != previous {
+                previous = current;
+                changed();
+            }
+        }
+    });
+    Some(FileWatch(stop))
+}
+
 /// Reports whenever apps are installed or removed; sleeps in between.
 pub fn watch(post: Post<()>) {
     crate::util::thread("apps-watch", move || {
@@ -571,10 +636,30 @@ mod tests {
         assert!(!has_icon(&std::env::current_exe().unwrap().to_string_lossy()), "tests are built without one");
     }
     #[test]
+    fn file_watch_notices_writes_and_replacements() {
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("smooth-file-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("limits.json");
+        std::fs::write(&file, "1").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let watch = watch_files(vec![file.clone()], move || drop(tx.send(()))).unwrap();
+        let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        next();
+        std::fs::write(&file, "22").unwrap();
+        next();
+        let temp = dir.join("temp");
+        std::fs::write(&temp, "333").unwrap();
+        std::fs::rename(temp, file).unwrap();
+        next();
+        drop(watch);
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(3)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn dir_watcher_hears_added_and_removed_shortcuts() {
         use std::sync::mpsc::channel;
         use std::time::Duration;
-        use windows::Win32::System::Threading::SetEvent;
         let dir = std::env::temp_dir().join(format!("smooth-apps-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

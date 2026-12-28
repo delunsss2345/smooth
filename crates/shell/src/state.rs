@@ -68,6 +68,7 @@ pub enum Menu {
     Power,
     /// The languages to choose from.
     Language,
+    SearchEngine,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
@@ -420,6 +421,7 @@ pub struct State {
     pub month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
+    pub input_language: String,
     pub results: Vec<Hit>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
@@ -503,6 +505,7 @@ impl State {
             month: false,
             drafts: Default::default(),
             field: None,
+            input_language: String::new(),
             results: vec![],
             clips: vec![],
             sort: Sort::All,

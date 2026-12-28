@@ -207,6 +207,7 @@ Settings = Nastavení
 Open window = Otevřené okno
 Open in the browser = Otevřít v prohlížeči
 Search with {} = Hledat pomocí {}
+Device Manager = Správce zařízení
 Display = Displej
 Bluetooth and devices = Bluetooth a zařízení
 Wi-Fi = Wi-Fi

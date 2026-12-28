@@ -56,7 +56,7 @@ choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
-choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+choice!(Engine { Google, DuckDuckGo, Bing, Brave, Qwant });
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -75,6 +75,7 @@ impl Engine {
             Engine::Google => "https://www.google.com/search?q=",
             Engine::DuckDuckGo => "https://duckduckgo.com/?q=",
             Engine::Bing => "https://www.bing.com/search?q=",
+            Engine::Qwant => "https://www.qwant.com/?q=",
             Engine::Brave => "https://search.brave.com/search?q=",
         };
         format!("{base}{}", crate::search::encode(q))
@@ -85,6 +86,7 @@ impl Engine {
             Engine::DuckDuckGo => "DuckDuckGo",
             Engine::Bing => "Bing",
             Engine::Brave => "Brave",
+            Engine::Qwant => "Qwant",
         }
     }
 }
@@ -480,6 +482,13 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn qwant_keeps_the_query_in_one_parameter() {
+        let cfg = Config::parse("[search]\nengine = 'qwant'");
+        assert_eq!(cfg.search.engine, Engine::Qwant);
+        assert_eq!(cfg.search.engine.url("c++ & café"), "https://www.qwant.com/?q=c%2B%2B%20%26%20caf%C3%A9");
+        assert_eq!(Config::parse("").search.engine, Engine::Google);
+    }
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");

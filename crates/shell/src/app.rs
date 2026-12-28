@@ -167,6 +167,8 @@ pub struct App {
     pub unsaved: Unsaved,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
+    file_watch: Option<os::apps::FileWatch>,
+    readings: Option<jobs::Readings>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
@@ -291,6 +293,8 @@ impl App {
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             used_up: HashMap::new(),
+            file_watch: None,
+            readings: None,
             agents_at: None,
             hover: None,
             pointer: None,
@@ -347,6 +351,7 @@ impl App {
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
+        a.file_watch = jobs::watch_limits(&a.link, &a.st.cfg.ai.sources);
         a.refresh_apps();
         a.wallpaper();
         a.power();
@@ -755,6 +760,12 @@ impl App {
                     let _ = self.to.clips.send(());
                 }
             }
+            Ev::InputLanguage => {
+                if self.panel() == Some(&What::Start) {
+                    self.st.input_language = util::input_language();
+                    self.dirty |= topic::SEARCH;
+                }
+            }
             Ev::Settings(what) => {
                 // SPI_SETDESKWALLPAPER
                 if what == 0x14 {
@@ -1111,7 +1122,8 @@ impl App {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
             }
-            Msg::Limits(accounts, found) => {
+            Msg::Limits(reading) => {
+                let Some((accounts, found)) = reading.update(&mut self.readings, &st.cfg.ai.sources) else { return };
                 if st.found.codex_since != found.codex_since {
                     // A new account's lower usage is not a reset of the previous plan.
                     self.used_up.retain(|(id, _, _), _| id != "codex");
@@ -1696,6 +1708,7 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
+                self.st.input_language = util::input_language();
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.set_field(Some(Field::Search));
@@ -2159,6 +2172,10 @@ impl App {
         }
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);
+        }
+        if was.ai.sources != now.ai.sources {
+            self.file_watch = jobs::watch_limits(&self.link, &now.ai.sources);
+            self.readings = None;
         }
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
