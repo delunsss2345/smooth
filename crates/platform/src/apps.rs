@@ -591,7 +591,11 @@ pub fn starts_something(file: &str) -> bool {
 pub fn shortcut(file: &str) -> Shortcut {
     let program = file.to_lowercase().ends_with(".exe").then(|| file.to_string());
     let read = || shortcut_of(&item(file).ok()?.cast().ok()?);
-    program.map(|p| Shortcut { id: p.clone(), program: p, file: file.into() }).or_else(|| game_link(file)).or_else(read).unwrap_or_else(|| Shortcut { file: file.into(), ..Default::default() })
+    program
+        .map(|p| Shortcut { id: p.clone(), program: p, file: file.into(), ..Default::default() })
+        .or_else(|| game_link(file))
+        .or_else(read)
+        .unwrap_or_else(|| Shortcut { file: file.into(), ..Default::default() })
 }
 
 const TASKBAND: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband";
@@ -605,7 +609,7 @@ pub fn taskbar_pins() -> Vec<Shortcut> {
         let n = u32::from_le_bytes(blob[at + 1..at + 5].try_into().unwrap()) as usize;
         let Some(list) = blob.get(at + 5..at + 5 + n) else { break };
         if let Some(p) = pin(list) {
-            if !out.iter().any(|o| o.id == p.id) {
+            if !out.iter().any(|o| o.pin_id() == p.pin_id()) {
                 out.push(p);
             }
         }
@@ -639,8 +643,8 @@ fn shortcut_of(i: &IShellItem2) -> Option<Shortcut> {
     if id.is_empty() {
         id = file.clone();
     }
-    let plain = prop(i, &PKEY_Link_Arguments).is_empty();
-    (!id.is_empty()).then_some(Shortcut { id, program: if plain { target } else { String::new() }, file })
+    let has_arguments = !prop(i, &PKEY_Link_Arguments).is_empty();
+    (!id.is_empty()).then_some(Shortcut { id, program: if has_arguments { String::new() } else { target }, file, has_arguments })
 }
 
 /// What is pinned in the Start menu of Windows 11, through the command Windows itself has for writing that down.
@@ -1049,6 +1053,22 @@ mod tests {
             let _ = CloseHandle(stop);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn shortcuts_with_different_arguments_keep_distinct_pin_ids() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let windows = std::env::var("SystemRoot").unwrap();
+        let target = format!(r"{windows}\System32\cmd.exe");
+        let paths = ["work", "personal"].map(|name| std::env::temp_dir().join(format!("smooth-pin-{}-{name}.lnk", std::process::id())));
+        for (path, args) in paths.iter().zip(["/k echo work", "/k echo personal"]) {
+            write_link(path, &target, args, "").unwrap();
+        }
+        let links = paths.each_ref().map(|path| shortcut(&path.to_string_lossy()));
+        for path in paths {
+            let _ = std::fs::remove_file(path);
+        }
+        assert!(links.iter().all(|s| s.has_arguments && !s.file.is_empty() && s.pin_id() == s.file));
+        assert_ne!(links[0].pin_id(), links[1].pin_id());
     }
     #[test]
     fn a_shortcut_keeps_its_arguments() {
