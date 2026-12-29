@@ -169,11 +169,11 @@ pub fn find(text: &str) -> Option<String> {
         }
     }
     // "482 913" and "482-913" are one code.
-    let mut cands: Vec<(usize, String)> = Vec::new();
+    let mut cands: Vec<(usize, usize, String)> = Vec::new();
     for w in toks.windows(2) {
         let d3 = |t: &str| t.len() == 3 && t.bytes().all(|c| c.is_ascii_digit());
         if d3(&w[0].1) && d3(&w[1].1) && w[1].0 == w[0].0 + 4 && !w[0].2 && !w[1].2 {
-            cands.push((w[0].0, format!("{}{}", w[0].1, w[1].1)));
+            cands.push((w[0].0, w[1].0 + w[1].1.len(), format!("{}{}", w[0].1, w[1].1)));
         }
     }
     let part = |r: &[char]| r.iter().collect::<String>();
@@ -181,14 +181,49 @@ pub fn find(text: &str) -> Option<String> {
         let after = part(&bytes[at + 4..]);
         like_a_year(t) && !said_to_be(&part(&bytes[..at]), &after) && !said_after(&after)
     };
-    cands.extend(toks.iter().filter(|t| !t.2 && plausible(&t.1) && !year(t.0, &t.1)).map(|t| (t.0, t.1.clone())));
-    // "No 771204, code 482913": the one right behind the word, although the other may be as near.
-    let named = |at: usize| {
-        let before: String = bytes[..at].iter().copied().flat_map(small).collect();
-        let word = before.trim_end_matches([' ', ':', '：']).rsplit(char::is_whitespace).next().unwrap_or("");
-        HINTS.iter().any(|h| word.contains(h))
+    cands.extend(toks.iter().filter(|t| !t.2 && plausible(&t.1) && !year(t.0, &t.1)).map(|t| (t.0, t.0 + t.1.len(), t.1.clone())));
+    // Prefer an explicitly named authentication code to a six-digit reference. A generic
+    // "code" alone is weaker: it could also be an order, postal or discount code.
+    let auth = |s: &str| HINTS.iter().filter(|&&h| !matches!(h, "code" | "verify" | "kod" | "kodu" | "kodem" | "código" | "codigo" | "codice" | "код" | "kód")).any(|h| s.contains(h));
+    let punctuation = ['.', ',', ':', ';', '!', '?', '\n', '。', '，', '：', '；', '！', '？'];
+    // Only the name itself and its adjacent modifier, not an earlier mention of login in
+    // the same sentence. "sign in code" is a two-word modifier.
+    let auth_name = |s: &str| {
+        let s = [" is", " to", "是", "为", "為", "は"].iter().find_map(|p| s.strip_suffix(p)).unwrap_or(s);
+        let mut words = s.split_whitespace().rev();
+        let name = words.next().unwrap_or("");
+        let modifier = words.next().unwrap_or("");
+        let prefix = words.next().unwrap_or("");
+        auth(&format!("{modifier} {name}")) || HINTS.contains(&format!("{prefix} {modifier}").as_str())
     };
-    cands.into_iter().min_by_key(|(at, c)| (c.len() != 6, !named(*at), (*at as i64 - hint_at as i64).abs())).map(|c| c.1)
+    let named = |at: usize, end: usize| {
+        let before = part(&bytes[..at]);
+        let after = part(&bytes[end..]);
+        let low: String = before.chars().flat_map(small).collect();
+        let before_name = low.trim_end_matches([' ', ':', '：']);
+        let word = before_name.rsplit(char::is_whitespace).next().unwrap_or("");
+        let weak = HINTS.iter().any(|h| word.contains(h));
+        let previous = before_name.rsplit(punctuation).next().unwrap_or("");
+        let following = after.split(punctuation).next().unwrap_or("").chars().flat_map(small).collect::<String>();
+        // Stop at the name "code" in "7391 is your order code, ..." as we do in said_after.
+        let mut following_name = String::new();
+        for word in following.split_whitespace() {
+            following_name.push(' ');
+            following_name.push_str(word);
+            if NAMES.iter().any(|n| word.ends_with(n)) {
+                break;
+            }
+        }
+        let strong = (weak || said_to_be(&before, &after)) && auth_name(previous) || said_after(&after) && auth_name(&following_name);
+        (strong, weak)
+    };
+    cands
+        .into_iter()
+        .min_by_key(|(at, end, c)| {
+            let (strong, weak) = named(*at, *end);
+            (!strong, c.len() != 6, !weak, (*at as i64 - hint_at as i64).abs())
+        })
+        .map(|c| c.2)
 }
 
 #[cfg(test)]
@@ -290,6 +325,33 @@ mod tests {
         }
         for code in ["482 913", "482-913"] {
             assert_eq!(find(&format!("Your login code is {code}")).as_deref(), Some("482913"), "{code}");
+        }
+    }
+    #[test]
+    fn a_named_code_wins_over_a_six_digit_reference() {
+        for (message, expected) in [
+            ("Order 771204. Your verification code is 7391", "7391"),
+            ("Verification code: 7391. Your reference number is 771204", "7391"),
+            ("7391 is your verification code. Reference 771204", "7391"),
+            ("Reference 7391. Your verification code is 482913", "482913"),
+            ("Your login code is 482 913. Reference 771204", "482913"),
+            ("Reference 771204. Login code 7391", "7391"),
+            ("Reference 771204. Kod weryfikacyjny: 7391", "7391"),
+            ("Reference 771204. Verification code: 482-913", "482913"),
+            ("Reference 771204. 482 913 is your verification code", "482913"),
+            ("Verification required. Enter 482913 or contact support at 7391", "482913"),
+            ("Order code 7391. Your 6-digit sign-in number is 482913", "482913"),
+            ("Postal code 7391. Your login code is 482913", "482913"),
+            ("Promo code 7391. Verify your account with 482913", "482913"),
+            ("Login help: order code 7391. Your code is 482913", "482913"),
+            ("Your verification code is 7391. Promo code 482913", "7391"),
+            ("7391 is your order code. 482913 is your verification code", "482913"),
+            ("Reference 771204. One-time passcode: 7391", "7391"),
+            ("Login confirmed and order code 7391. Your 6-digit sign-in number is 482913", "482913"),
+            ("7391 is your order code and verification starts now. Enter 482913", "482913"),
+            ("Reference 771204. Your sign in code is 7391", "7391"),
+        ] {
+            assert_eq!(find(message).as_deref(), Some(expected), "{message}");
         }
     }
     #[test]
