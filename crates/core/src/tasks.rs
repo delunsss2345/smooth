@@ -335,6 +335,18 @@ pub struct Shortcut {
     pub program: String,
     /// The file of the shortcut.
     pub file: String,
+    /// Starting the program alone would lose the arguments stored in this file.
+    pub has_arguments: bool,
+}
+impl Shortcut {
+    /// The name used for a pin, not necessarily the name Windows gives its windows.
+    pub fn pin_id(&self) -> &str {
+        if self.has_arguments && !self.file.is_empty() {
+            &self.file
+        } else {
+            &self.id
+        }
+    }
 }
 
 /// The pins, with those that cannot be started exchanged for the app they stand for. That is a helper pinned
@@ -353,6 +365,13 @@ pub fn mend(pins: &[String], shortcuts: &[Shortcut], apps: &[(&str, &str)], shar
 }
 
 pub fn mend_pin(p: &str, shortcuts: &[Shortcut], apps: &[(&str, &str)], shared: &[&str]) -> String {
+    // A stored link is not an executable. In particular, the launcher heuristics must not
+    // turn a dropped shortcut into an app when it is not in the Windows taskbar list.
+    if p.contains(":\\") && p.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("lnk"))
+        || shortcuts.iter().any(|s| s.has_arguments && !s.file.is_empty() && s.file.eq_ignore_ascii_case(p))
+    {
+        return p.to_string();
+    }
     let known = apps.iter().any(|a| a.0 == p);
     let shortcut = shortcuts.iter().find(|s| s.id == p);
     let exe = if p.contains(":\\") { p } else { shortcut.map_or("", |s| &s.program) };
@@ -369,6 +388,9 @@ pub fn mend_pin(p: &str, shortcuts: &[Shortcut], apps: &[(&str, &str)], shared: 
 /// The app that a shortcut or a program stands for when somebody puts it on the bar. One in no list of apps goes by its
 /// program, which outlives the shortcut, or by the shortcut when there is more to it. `shared` as in `match_window`.
 pub fn stands_for(s: &Shortcut, apps: &[(&str, &str)], shared: &[&str]) -> String {
+    if s.has_arguments && !s.file.is_empty() {
+        return s.file.clone();
+    }
     let known = |id: &str| apps.iter().position(|a| !id.is_empty() && a.0.eq_ignore_ascii_case(id));
     let app = known(&s.id).or_else(|| known(&s.file)).or_else(|| match_window("", &s.program, "", "", apps, shared));
     app.map_or(if s.program.is_empty() { &*s.file } else { &s.program }, |i| apps[i].0).to_string()
@@ -377,8 +399,9 @@ pub fn stands_for(s: &Shortcut, apps: &[(&str, &str)], shared: &[&str]) -> Strin
 /// A window that names itself like a shortcut on the taskbar belongs to that one: it is how the profiles of a browser
 /// stay apart. Apps in the list keep their own names.
 pub fn own_shortcut<'a>(aumid: &str, shortcuts: &'a [Shortcut], apps: &[(&str, &str)]) -> Option<&'a str> {
-    let s = shortcuts.iter().find(|s| !aumid.is_empty() && s.id.eq_ignore_ascii_case(aumid))?;
-    (s.program.is_empty() && !s.file.is_empty() && !apps.iter().any(|a| a.0.eq_ignore_ascii_case(aumid))).then_some(&s.file)
+    let mut matches = shortcuts.iter().filter(|s| !aumid.is_empty() && s.id.eq_ignore_ascii_case(aumid));
+    let s = matches.next()?;
+    (s.program.is_empty() && !s.file.is_empty() && !apps.iter().any(|a| a.0.eq_ignore_ascii_case(aumid)) && matches.all(|other| other.file.eq_ignore_ascii_case(&s.file))).then_some(&s.file)
 }
 
 /// Whether an id is that of one profile of the browser `app`: they add the profile to their own id, after a dot. The first
@@ -527,10 +550,34 @@ mod tests {
     #[test]
     fn a_shortcut_stands_for_an_app_or_else_for_itself() {
         let apps = [("Notes", r"C:\Notes\notes.exe"), ("Web", r"C:\Web\web.exe")];
-        let of = |id: &str, program: &str| stands_for(&Shortcut { id: id.into(), program: program.into(), file: r"C:\Desk\x.lnk".into() }, &apps, &["", ""]);
+        let of = |id: &str, program: &str| stands_for(&Shortcut { id: id.into(), program: program.into(), file: r"C:\Desk\x.lnk".into(), ..Default::default() }, &apps, &["", ""]);
         assert_eq!([of("notes", ""), of("", r"c:\web\WEB.exe")], ["Notes", "Web"]);
         assert_eq!(of(r"C:\Tool\t.exe", r"C:\Tool\t.exe"), r"C:\Tool\t.exe", "the program stays when the shortcut is thrown away");
         assert_eq!(of("Web.Profile2", ""), r"C:\Desk\x.lnk", "with arguments only the shortcut knows them");
+    }
+    #[test]
+    fn argument_shortcuts_of_the_same_app_keep_their_files() {
+        let apps = [("Chrome", r"C:\Chrome\chrome.exe")];
+        let links = [r"C:\Desk\Work.lnk", r"C:\Desk\Personal.lnk"].map(|file| Shortcut { id: "Chrome".into(), file: file.into(), has_arguments: true, ..Default::default() });
+        let pins: Vec<_> = links.iter().map(|s| stands_for(s, &apps, &[])).collect();
+        assert_eq!(pins, [r"C:\Desk\Work.lnk", r"C:\Desk\Personal.lnk"]);
+        // Import from Windows, then reconcile after the app list becomes known.
+        let imported: Vec<_> = links.iter().map(|s| s.pin_id().to_string()).collect();
+        assert_eq!(imported, pins);
+        assert_eq!(mend(&imported, &links, &[], &[]), pins);
+        assert_eq!(mend(&imported, &links, &apps, &[]), pins);
+        // A link dropped into Smooth is not necessarily present in the Windows taskbar.
+        let dropped = r"C:\Chrome\Work.LNK";
+        assert_eq!(mend_pin(dropped, &[], &[("Chrome", r"C:\Chrome\Update.exe")], &[]), dropped);
+        assert_eq!(pinned_as("Chrome", &pins, &links), "Chrome");
+        assert_eq!(own_shortcut("Chrome", &links, &[]), None);
+        // A shortcut that only starts the app still resolves to the existing app.
+        let plain = Shortcut { id: "Chrome".into(), program: apps[0].1.into(), file: r"C:\Desk\Chrome.lnk".into(), ..Default::default() };
+        assert_eq!(plain.pin_id(), "Chrome");
+        assert_eq!(stands_for(&plain, &apps, &[]), "Chrome");
+        let mut unique = links[0].clone();
+        unique.id = "Chrome.Profile1".into();
+        assert_eq!(own_shortcut("Chrome.Profile1", std::slice::from_ref(&unique), &apps), Some(unique.file.as_str()));
     }
     #[test]
     fn apps_used_lately_come_once_and_not_next_to_themselves() {
@@ -643,7 +690,7 @@ mod tests {
     fn pins_that_cannot_be_started_are_exchanged() {
         let apps = [("Edge", r"C:\Edge\msedge.exe"), ("Steam", r"C:\Steam\steam.exe"), ("Vpn", r"C:\P\Vpn\Vpn.Launcher.exe")];
         let shortcuts = [("Vpn.Taskbar", r"C:\P\Vpn\Vpn.Launcher.exe"), ("Only.Pinned", r"D:\only.exe"), ("Edge", r"C:\old.exe")];
-        let shortcuts = shortcuts.map(|(id, exe)| Shortcut { id: id.into(), program: exe.into(), file: format!(r"C:\Pins\{id}.lnk") });
+        let shortcuts = shortcuts.map(|(id, exe)| Shortcut { id: id.into(), program: exe.into(), file: format!(r"C:\Pins\{id}.lnk"), ..Default::default() });
         let pins = s(&["Edge", r"C:\Steam\bin\cef\steamwebhelper.exe", "Vpn.Taskbar", "Gone", r"C:\other.exe", "Steam", "Only.Pinned"]);
         let good = mend(&pins, &shortcuts, &apps, &[]);
         assert_eq!(good, s(&["Edge", "Steam", "Vpn", "Gone", r"C:\other.exe", r"D:\only.exe"]));
@@ -653,8 +700,8 @@ mod tests {
     #[test]
     fn profiles_of_a_browser_stay_apart() {
         let apps = [("Browser", r"C:\B\browser.exe")];
-        let own = |n: u8| Shortcut { id: format!("Browser.UserData.Profile{n}"), program: String::new(), file: format!(r"C:\Pins\{n}\Browser.lnk") };
-        let shortcuts = [own(1), own(2), Shortcut { id: "Browser".into(), program: String::new(), file: r"C:\Pins\Browser.lnk".into() }];
+        let own = |n: u8| Shortcut { id: format!("Browser.UserData.Profile{n}"), program: String::new(), file: format!(r"C:\Pins\{n}\Browser.lnk"), ..Default::default() };
+        let shortcuts = [own(1), own(2), Shortcut { id: "Browser".into(), program: String::new(), file: r"C:\Pins\Browser.lnk".into(), ..Default::default() }];
         let pins = s(&["Browser.UserData.Profile1", "Browser", "Browser.UserData.Profile2"]);
         assert_eq!(mend(&pins, &shortcuts, &apps, &[]), s(&[r"C:\Pins\1\Browser.lnk", "Browser", r"C:\Pins\2\Browser.lnk"]));
         assert_eq!(own_shortcut("Browser.UserData.Profile2", &shortcuts, &apps), Some(r"C:\Pins\2\Browser.lnk"));
@@ -664,7 +711,7 @@ mod tests {
     }
     #[test]
     fn windows_go_to_the_shortcut_their_app_is_pinned_as() {
-        let of = |id: &str, file: &str| Shortcut { id: id.into(), program: String::new(), file: file.into() };
+        let of = |id: &str, file: &str| Shortcut { id: id.into(), program: String::new(), file: file.into(), ..Default::default() };
         let shortcuts = [of("Browser", r"C:\Pins\Browser.lnk"), of("Browser.Page", r"C:\Pins\Page.lnk"), of("Mail", r"C:\Pins\1.lnk"), of("Mail", r"C:\Pins\2.lnk")];
         let pinned = |app: &str, pins: &[&str]| pinned_as(app, &s(pins), &shortcuts).to_string();
         assert_eq!(pinned("browser", &[r"C:\Pins\Browser.lnk"]), r"C:\Pins\Browser.lnk");
