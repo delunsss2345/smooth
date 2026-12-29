@@ -138,18 +138,70 @@ pub fn split(line: &str, exists: impl Fn(&str) -> bool) -> (String, String) {
         return cut(end + 1, 1);
     }
     let ends = |p: &str| [".exe", ".cmd", ".bat", ".com"].iter().any(|x| p.to_lowercase().ends_with(x));
-    let stops = || line.char_indices().filter(|c| c.1 == ' ').map(|c| c.0).chain([line.len()]);
+    let stops = || line.char_indices().filter(|c| matches!(c.1, ' ' | '\t')).map(|c| c.0).chain([line.len()]);
     // Only what is a program by its name: `C:\Program` must never be tried.
     let whole = stops().find(|i| ends(&line[..*i]) && exists(&line[..*i])).or_else(|| stops().find(|i| ends(&line[..*i])));
     cut(whole.or(stops().next()).unwrap_or(0), 0)
 }
 /// Windows Installer writes down how to change a program. This is how to remove it.
 pub fn msi(line: &str) -> String {
-    // Search on `line` directly: `to_lowercase()` can shift UTF-8 byte offsets (e.g. `İ` -> `i\u{307}`).
-    let find = |needle: &[u8]| line.as_bytes().windows(needle.len()).position(|w| w.eq_ignore_ascii_case(needle));
-    match find(b"msiexec").and_then(|_| find(b"/i{")) {
-        Some(i) => format!("{}/X{}", &line[..i], &line[i + 2..]),
-        None => line.to_string(),
+    let trimmed = line.trim_start();
+    let (program, args) = split(line, |_| true);
+    let name = program.rsplit(['\\', '/']).next().unwrap_or_default();
+    let unchanged = || line.to_string();
+    if trimmed.strip_prefix('"').is_some_and(|p| !p.contains('"')) || !["msiexec", "msiexec.exe"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
+        return unchanged();
+    }
+    // Keep byte offsets in the original arguments and respect quoted property values and log names.
+    let mut words = Vec::new();
+    let (mut start, mut quoted, mut slashes) = (0, false, 0);
+    for (i, c) in args.char_indices() {
+        if c == '"' && slashes % 2 == 0 {
+            quoted = !quoted;
+        }
+        if matches!(c, ' ' | '\t') && !quoted {
+            if start < i {
+                words.push((start, &args[start..i]));
+            }
+            start = i + 1;
+        }
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
+    }
+    if quoted {
+        return unchanged();
+    }
+    if start < args.len() {
+        words.push((start, &args[start..]));
+    }
+    let product = |s: &str| {
+        let s = s.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(s);
+        s.strip_prefix('{').and_then(|s| s.strip_suffix('}')).is_some_and(|s| !s.is_empty() && !s.contains(['{', '}', '"']))
+    };
+    let mut change = None;
+    for (i, &(at, word)) in words.iter().enumerate() {
+        let key = word.trim_start_matches('"').split('=').next().unwrap_or_default();
+        if ["MSIPATCHREMOVE", "PATCH", "REMOVE"].iter().any(|p| key.eq_ignore_ascii_case(p)) {
+            return unchanged();
+        }
+        let option = word.get(..2).unwrap_or_default();
+        if ["/x", "/u", "/p", "/f", "/a", "/j"].iter().any(|o| option.eq_ignore_ascii_case(o)) && !["/passive", "/promptrestart", "/forcerestart"].iter().any(|o| word.eq_ignore_ascii_case(o)) {
+            // A product or patch removal, repair, etc. already has its own meaning.
+            return unchanged();
+        }
+        if option.eq_ignore_ascii_case("/i") {
+            let value = &word[2..];
+            if change.is_some() || !product(if value.is_empty() { words.get(i + 1).map_or("", |w| w.1) } else { value }) {
+                return unchanged();
+            }
+            change = Some(at);
+        }
+    }
+    match change {
+        Some(at) => {
+            let i = line.trim_end().len() - args.len() + at;
+            format!("{}/X{}", &line[..i], &line[i + 2..])
+        }
+        None => unchanged(),
     }
 }
 
@@ -219,6 +271,66 @@ mod tests {
         assert_eq!(found(&l, "Browser", r"C:\Program Files\B\Application\b.exe"), Some("Browser"));
     }
     #[test]
+    fn install_registration_is_changed_to_an_uninstall() {
+        let guid = "{AAD3D77A-7476-469F-ADF4-04424124E91D}";
+        for (before, after) in [
+            (format!("MsiExec.exe /I {guid}"), format!("MsiExec.exe /X {guid}")),
+            (format!(r#""C:\Program Files\İ\msiexec.exe" /q /i"{guid}" /norestart"#), format!(r#""C:\Program Files\İ\msiexec.exe" /q /X"{guid}" /norestart"#)),
+            (format!("msiexec.exe /I\t{guid}"), format!("msiexec.exe /X\t{guid}")),
+            (format!(" msiexec /I {guid} /passive /forcerestart "), format!(" msiexec /X {guid} /passive /forcerestart ")),
+            (format!(r#"MsiExec.exe /i "{guid}" /L*v "C:\Logs\setup.log""#), format!(r#"MsiExec.exe /X "{guid}" /L*v "C:\Logs\setup.log""#)),
+        ] {
+            assert_eq!(msi(&before), after, "{before}");
+        }
+    }
+    #[test]
+    fn only_a_product_install_switch_is_changed() {
+        let guid = "{AAD3D77A-7476-469F-ADF4-04424124E91D}";
+        for line in [
+            format!(r#"C:\Tools\msiexec-helper.exe /I{guid}"#),
+            format!("C:\\Tools\\msiexec-helper.exe\t/I{guid}"),
+            format!(r#"helper.exe "MsiExec.exe" /I{guid}"#),
+            format!(r#"MsiExec.exe /L*v "C:\Logs\/I{guid}.log" /qn"#),
+            format!(r#"MsiExec.exe /I{guid} MSIPATCHREMOVE="{guid}""#),
+            format!("MsiExec.exe /I{guid} REMOVE=FeatureA"),
+            format!(r#"MsiExec.exe /I{guid} PATCH="C:\patch.msp""#),
+            format!("\"MsiExec.exe /I{guid}"),
+            format!("MsiExec.exe /uninstall {guid} /package {guid}"),
+            format!("MsiExec.exe /X{guid}"),
+            format!("MsiExec.exe /I{guid} /X{guid}"),
+            format!("MsiExec.exe /I{guid} TEST=\"not closed"),
+        ] {
+            assert_eq!(msi(&line), line);
+        }
+    }
+    #[test]
+    fn tabs_are_windows_command_separators() {
+        let guid = "{AAD3D77A-7476-469F-ADF4-04424124E91D}";
+        let cases = [
+            (format!("MsiExec.exe\t/I{guid}"), format!("MsiExec.exe\t/X{guid}")),
+            (format!("MsiExec.exe\t/I {guid}"), format!("MsiExec.exe\t/X {guid}")),
+            (format!("\"C:\\Program Files\\msiexec.exe\"\t/I{guid}"), format!("\"C:\\Program Files\\msiexec.exe\"\t/X{guid}")),
+            (format!("\"C:\\Program Files\\msiexec.exe\"\t/I {guid}"), format!("\"C:\\Program Files\\msiexec.exe\"\t/X {guid}")),
+            (format!(" \tMsiExec.exe\t /I\t{guid} \t"), format!(" \tMsiExec.exe\t /X\t{guid} \t")),
+        ];
+        let failures: Vec<_> = cases
+            .iter()
+            .filter_map(|(before, after)| {
+                let actual = msi(before);
+                (actual != *after).then_some((before, actual, after))
+            })
+            .collect();
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+    #[test]
+    fn splitting_a_command_respects_tab_separators_without_trying_path_prefixes() {
+        let app = r"C:\Program Files\My App\uninst.exe";
+        let real = |p: &str| p == app || p == r"C:\Program";
+        assert_eq!(split(&format!("{app}\t/S"), real), (app.into(), "/S".into()));
+        assert_eq!(split("MsiExec.exe\t/I{AB}", |_| true), ("MsiExec.exe".into(), "/I{AB}".into()));
+        assert_eq!(split("\"MsiExec.exe\"\t/I {AB}", |_| true), ("MsiExec.exe".into(), "/I {AB}".into()));
+    }
+    #[test]
     fn command_lines() {
         let real = |p: &str| p == r"C:\Program Files\My App\uninst.exe" || p == r"C:\Program";
         let s = |l: &str| split(l, real);
@@ -235,7 +347,7 @@ mod tests {
         assert_eq!(msi("MsiExec.exe /X{AB}"), "MsiExec.exe /X{AB}");
         assert_eq!(msi(r"C:\a.exe /i{AB}"), r"C:\a.exe /i{AB}");
         assert_eq!(msi(r"C:\İ\MsiExec.exe /I{AB}"), r"C:\İ\MsiExec.exe /X{AB}");
-        assert_eq!(msi("İİ MsiExec.exe /I{Я}"), "İİ MsiExec.exe /X{Я}");
+        assert_eq!(msi(r"C:\İİ\MsiExec.exe /I{Я}"), r"C:\İİ\MsiExec.exe /X{Я}");
     }
     #[test]
     fn the_question_names_what_goes() {
