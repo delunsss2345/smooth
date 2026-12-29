@@ -287,7 +287,13 @@ pub fn match_window(aumid: &str, exe: &str, title: &str, was: &str, apps: &[(&st
             }
         }
     }
-    titled.or_else(|| all().find(|j| apps[*j].0 == was)).or_else(|| all().find(|j| words(shared[*j]) == words(own_name(&file))))
+    titled.or_else(|| all().find(|j| apps[*j].0 == was)).or_else(|| {
+        let name = words(own_name(&file));
+        let mut named = all().filter(|j| words(shared[*j]) == name);
+        let first = named.next()?;
+        // The executable name is evidence only when it identifies one app.
+        named.next().is_none().then_some(first)
+    })
 }
 
 /// Which task owns a media session? Each window supplies (task, app id, executable).
@@ -656,6 +662,19 @@ mod tests {
         let reversed = [apps[1], apps[0]];
         let names = [shared[1], shared[0]];
         assert_eq!(match_window("", window, "Game", "", &reversed, &names), None, "app enumeration order should not decide");
+    }
+    #[test]
+    fn a_shared_program_name_is_not_evidence_of_one_owner() {
+        let exe = r"C:\Paint\Paint.exe";
+        let apps = [("ProfileA", exe), ("ProfileB", exe)];
+        let names = ["Paint", "PAINT"];
+        let of = |title: &str, was: &str| match_window("", exe, title, was, &apps, &names).map(|i| apps[i].0);
+        assert_eq!(of("Loading", ""), None, "both names fit the executable");
+        assert_eq!(of("Paint", ""), None, "both names also fit the title");
+        assert_eq!(of("Loading", "ProfileB"), Some("ProfileB"), "a known owner stays");
+        assert_eq!(match_window("ProfileA", exe, "Paint", "", &apps, &names), Some(0), "an explicit app id takes precedence");
+        assert_eq!(match_window("", exe, "Loading", "", &[apps[1], apps[0]], &["PAINT", "Paint"]), None);
+        assert_eq!(match_window("", exe, "Loading", "", &apps, &["Paint", "Paint safe mode"]), Some(0), "a unique executable name still decides");
     }
     #[test]
     fn an_app_with_a_second_shortcut_keeps_its_windows() {
