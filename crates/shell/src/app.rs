@@ -1670,7 +1670,7 @@ impl App {
                 }
                 let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
                 let shared = shared(&st.apps);
-                let ids: Vec<String> = v.iter().map(|p| smooth_core::tasks::mend_pin(&p.id, &v, &apps, &shared)).collect();
+                let ids: Vec<String> = v.iter().map(|p| smooth_core::tasks::mend_pin(p.pin_id(), &v, &apps, &shared)).collect();
                 // The pins of the bar, which Start shows until it has its own, are on the bar anyway.
                 self.set(|c| {
                     let pins = c.bar.start_pins.get_or_insert_default();
@@ -1728,7 +1728,7 @@ impl App {
                 self.say(&tr("{} is uninstalled").replace("{}", &name), "");
             }
             Msg::Pins(v) => {
-                st.taskbar_pins = v.iter().map(|p| p.id.clone()).collect();
+                st.taskbar_pins = v.iter().map(|p| p.pin_id().to_string()).collect();
                 st.shortcuts = v;
                 self.mend_pins();
                 self.windows();
