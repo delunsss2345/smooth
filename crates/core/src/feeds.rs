@@ -110,7 +110,8 @@ impl Weather {
         let now = (self.at.0, (self.at.1 / 60) as u8);
         match self.days.get(day) {
             Some(d) if d.date > now.0 => self.hours.iter().filter(|h| h.date == d.date && h.hour > 0 && h.hour % 3 == 0).collect(),
-            _ => self.hours.iter().filter(|h| (h.date, h.hour) >= now).step_by(2).take(7).collect(),
+            // Keep the two-hour clock slots even if a reading between them is missing.
+            _ => self.hours.iter().filter(|h| (h.date, h.hour) >= now && h.hour % 2 == now.1 % 2).take(7).collect(),
         }
     }
     /// What the sun does next, and when: whether it rises.
@@ -141,7 +142,8 @@ pub fn weather(json: &str) -> Option<Weather> {
     let hour = |(i, t): (usize, &Value)| {
         let (date, m) = moment(t)?;
         let (sky, light) = (sky(h["weather_code"][i].as_i64()?), h["is_day"][i].as_i64() != Some(0));
-        Some(Hour { date, hour: (m / 60) as u8, temp: f(&h["temperature_2m"][i]), sky, rain: f(&h["precipitation_probability"][i]), light })
+        let temp = h["temperature_2m"][i].as_f64()? as f32;
+        temp.is_finite().then(|| Hour { date, hour: (m / 60) as u8, temp, sky, rain: f(&h["precipitation_probability"][i]), light })
     };
     let day = |(i, t): (usize, &Value)| {
         let date = Date::parse(t.as_str()?)?;
@@ -189,11 +191,48 @@ pub fn calendar(typed: &str) -> Option<String> {
     (secure && !rest.is_empty()).then(|| format!("https://{rest}"))
 }
 
+/// Decode a local file URI. A host other than localhost must not turn into a network lookup.
+fn file_uri_path(uri: &str, windows: bool) -> Option<String> {
+    let (host, path) = uri.split_once('/')?;
+    if (!host.is_empty() && !host.eq_ignore_ascii_case("localhost")) || path.contains(['?', '#']) {
+        return None;
+    }
+    let mut bytes = path.bytes();
+    let mut decoded = Vec::with_capacity(path.len());
+    while let Some(c) = bytes.next() {
+        let c = if c == b'%' {
+            let high = (bytes.next()? as char).to_digit(16)?;
+            let low = (bytes.next()? as char).to_digit(16)?;
+            (high * 16 + low) as u8
+        } else {
+            c
+        };
+        if c == 0 {
+            return None;
+        }
+        decoded.push(c);
+    }
+    let path = String::from_utf8(decoded).ok()?;
+    if windows {
+        // Windows local file URLs name an absolute drive path, not a UNC or device path.
+        let b = path.as_bytes();
+        (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')).then_some(path)
+    } else {
+        // Do not convert an empty host and an encoded second slash into a remote path.
+        (!path.starts_with('/')).then(|| format!("/{path}"))
+    }
+}
+
 /// A local calendar file, such as one exported from Outlook or Apple Calendar, as an absolute path.
-/// `file:///…` links and paths in quotes copied from Explorer are accepted too.
+/// Local file:///… links and paths in quotes copied from Explorer are accepted too.
 pub fn calendar_file(typed: &str) -> Option<String> {
     let raw = typed.trim().trim_matches('"');
-    let path = Path::new(raw.strip_prefix("file:///").unwrap_or(raw));
+    let uri = raw.split_once("://").filter(|(scheme, _)| scheme.eq_ignore_ascii_case("file"));
+    let decoded = match uri {
+        Some((_, tail)) => Some(file_uri_path(tail, cfg!(windows))?),
+        None => None,
+    };
+    let path = Path::new(decoded.as_deref().unwrap_or(raw));
     let ics = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ics"));
     if !ics || !path.is_file() {
         return None;
@@ -281,10 +320,45 @@ mod tests {
         let absolute = std::path::absolute(&path).unwrap();
         assert_eq!(calendar_file(text).as_deref(), absolute.to_str());
         assert_eq!(calendar_file(&format!("\"{text}\"")).as_deref(), absolute.to_str());
-        assert_eq!(calendar_file(&format!("file:///{}", text.replace('\\', "/"))).as_deref(), absolute.to_str());
+        let slash = text.replace('\\', "/");
+        let uri = if slash.starts_with('/') { format!("file://{slash}") } else { format!("file:///{slash}") };
+        assert_eq!(calendar_file(&uri).unwrap().replace('\\', "/"), absolute.to_str().unwrap().replace('\\', "/"));
         assert_eq!(calendar_file("https://a.example/B.ics"), None);
         assert_eq!(calendar_file("missing.ics"), None);
         let _ = std::fs::remove_file(path);
+    }
+    #[test]
+    fn file_calendar_uris_decode_percent_escapes() {
+        let path = std::env::temp_dir().join(format!("smooth-calendar-uri-{}-Đà Nẵng +#100%.ics", std::process::id()));
+        std::fs::write(&path, "BEGIN:VCALENDAR\nEND:VCALENDAR\n").unwrap();
+        let text = path.to_str().unwrap();
+        let absolute = std::path::absolute(&path).unwrap();
+        let slash = text.replace('\\', "/");
+        let encoded: String = slash.bytes().map(|c| if c.is_ascii_alphanumeric() || b"-._~/:".contains(&c) { (c as char).to_string() } else { format!("%{c:02X}") }).collect();
+        let uri_path = if encoded.starts_with('/') { encoded } else { format!("/{encoded}") };
+        let local = calendar_file(&format!("file://{uri_path}"));
+        let localhost = calendar_file(&format!("FILE://localhost{uri_path}"));
+        let raw = calendar_file(text);
+        let _ = std::fs::remove_file(path);
+        // The URI uses slashes, while the native path may use backslashes on Windows.
+        let expected = absolute.to_str().unwrap().replace('\\', "/");
+        assert_eq!(local.map(|s| s.replace('\\', "/")).as_deref(), Some(expected.as_str()));
+        assert_eq!(localhost.map(|s| s.replace('\\', "/")).as_deref(), Some(expected.as_str()));
+        assert_eq!(raw.as_deref(), absolute.to_str());
+    }
+    #[test]
+    fn file_calendar_uris_are_local_paths_only() {
+        let path = |s, windows| file_uri_path(s, windows);
+        assert_eq!(path("/C:/My%20Calendar.ics", true).as_deref(), Some("C:/My Calendar.ics"));
+        assert_eq!(path("localhost/d%3a/Cal%2520+%23.ics", true).as_deref(), Some("d:/Cal%20+#.ics"));
+        assert_eq!(path("/tmp/My%20Calendar.ics", false).as_deref(), Some("/tmp/My Calendar.ics"));
+        for bad in ["server/share/a.ics", "/%2fserver/share/a.ics", "/%ff.ics", "/a%.ics", "/a%00.ics", "/a.ics?x=1", "/a.ics#fragment"] {
+            assert_eq!(path(bad, true), None, "{bad}");
+            assert_eq!(path(bad, false), None, "{bad}");
+        }
+        for bad in ["/%5c%5cserver/share/a.ics", "/C:relative.ics", "/tmp/a.ics"] {
+            assert_eq!(path(bad, true), None, "{bad}");
+        }
     }
     #[test]
     fn picks_a_london() {
@@ -321,13 +395,24 @@ mod tests {
         assert_eq!((w.sky, w.hours(0)[0].hour, w.days[0].sky, w.sun()), (Sky::Rain, 11, Sky::Storm, None));
         assert!(weather("{}").is_none());
     }
+    #[test]
+    fn missing_hourly_temperatures_are_not_freezing_forecasts() {
+        let data = r#"{"current":{"time":"2026-12-24T10:00","temperature_2m":0,"apparent_temperature":0,"wind_speed_10m":9,"relative_humidity_2m":80,"weather_code":61,"is_day":1},
+          "hourly":{"time":["2026-12-24T10:00","2026-12-24T11:00","2026-12-24T12:00","2026-12-24T13:00"],"temperature_2m":[0,null,6],"weather_code":[3,61,0,3],"precipitation_probability":[1,2,3,4]},
+          "daily":{"time":["2026-12-24"],"temperature_2m_min":[0],"temperature_2m_max":[7],"weather_code":[95]}}"#;
+        let w = weather(data).unwrap();
+        let readings: Vec<_> = w.hours.iter().map(|h| (h.hour, h.temp, h.rain)).collect();
+        assert_eq!(readings, [(10, 0.0, 1.0), (12, 6.0, 3.0)]);
+        assert_eq!(w.temp, 0.0);
+        assert_eq!(w.hours(0).iter().map(|h| h.hour).collect::<Vec<_>>(), [10, 12]);
+    }
     fn week() -> Weather {
         let days: Vec<Date> = (24..31).map(|d| Date::new(2026, 12, d)).collect();
         let hours: Vec<String> = days.iter().flat_map(|d| (0..24).map(move |h| format!("{}T{h:02}:00", d.key()))).collect();
         let sun = |t: &str| days.iter().map(|d| format!("{}T{t}", d.key())).collect::<Vec<_>>();
         let data = serde_json::json!({
             "current": {"time": "2026-12-24T11:15", "weather_code": 0, "temperature_2m": 0, "apparent_temperature": 0, "wind_speed_10m": 0, "relative_humidity_2m": 80},
-            "hourly": {"time": hours, "weather_code": vec![0; hours.len()], "is_day": (0..hours.len()).map(|h| (8..16).contains(&(h % 24)) as u8).collect::<Vec<_>>()},
+            "hourly": {"time": hours, "temperature_2m": vec![0; hours.len()], "weather_code": vec![0; hours.len()], "is_day": (0..hours.len()).map(|h| (8..16).contains(&(h % 24)) as u8).collect::<Vec<_>>()},
             "daily": {"time": days.iter().map(|d| d.key()).collect::<Vec<_>>(), "weather_code": vec![0; 7], "sunrise": sun("07:40"), "sunset": sun("15:29"), "uv_index_max": vec![0.4; 7]}
         });
         weather(&data.to_string()).unwrap()
