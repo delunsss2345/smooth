@@ -17,6 +17,13 @@ fn texts(xml: &str, values: &[(String, String)]) -> Vec<(String, bool)> {
     let mut rest = xml;
     while let Some(i) = rest.find('<') {
         rest = &rest[i + 1..];
+        // Comments, processing instructions and CDATA outside a text element
+        // are not elements, even if they contain something that looks like one.
+        if let Some((body, end)) = [("!--", "-->"), ("?", "?>"), ("![CDATA[", "]]>")].iter().find_map(|(start, end)| Some((rest.strip_prefix(start)?, end))) {
+            let Some((_, tail)) = body.split_once(end) else { break };
+            rest = tail;
+            continue;
+        }
         if rest.starts_with("/visual") {
             break;
         }
@@ -234,6 +241,14 @@ fn decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn comments_are_not_visible_notification_text() {
+        let xml = "<toast><visual><binding template=\"ToastGeneric\"><!-- <text>not visible</text> --><text>Real message</text><!-- </visual> --><text>Second line</text></binding></visual></toast>";
+        assert_eq!(lines(xml, &[]), ["Real message", "Second line"]);
+        let xml = "<toast><visual><binding><?data <text>not visible</text>?><!-- <text placement='attribution'>false source</text> --><text><![CDATA[Real <text>]]></text><text placement='attribution'>actual source</text></binding></visual></toast>";
+        assert_eq!(lines(xml, &[]), ["Real <text>"]);
+        assert_eq!(source(xml, &[]).as_deref(), Some("actual source"));
+    }
     #[test]
     fn names_those_who_wrote_the_most() {
         assert_eq!(callers(&["Chat", "Mail", "Mail", "Shop", "News", "Mail"]), "Mail 3 · Chat · Shop");
