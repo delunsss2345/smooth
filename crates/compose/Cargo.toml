@@ -7,9 +7,10 @@ rust-version.workspace = true
 authors.workspace = true
 license = "MIT OR Apache-2.0"
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
 smooth-shapes.workspace = true
 smooth-motion.workspace = true
+
 windows.workspace = true
 windows-core.workspace = true
 windows-numerics.workspace = true

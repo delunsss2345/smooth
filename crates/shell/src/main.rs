@@ -1,33 +1,61 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#[cfg(windows)]
 mod acts;
+#[cfg(windows)]
 mod app;
+#[cfg(windows)]
 mod clips;
+#[cfg(windows)]
 mod drop;
+#[cfg(windows)]
 mod guard;
+#[cfg(windows)]
 mod icons;
+#[cfg(windows)]
 mod input;
+#[cfg(windows)]
 mod install;
+#[cfg(windows)]
 mod jobs;
+#[cfg(windows)]
 mod layout;
+#[cfg(windows)]
 mod overlay;
+#[cfg(windows)]
 mod pick;
+#[cfg(windows)]
 mod render;
+#[cfg(windows)]
 mod search;
+#[cfg(windows)]
 mod start;
+#[cfg(windows)]
 mod state;
+#[cfg(windows)]
 mod surface;
+#[cfg(windows)]
 mod take;
+#[cfg(windows)]
 mod ui;
+#[cfg(windows)]
 mod uia;
+#[cfg(windows)]
 mod update;
+#[cfg(windows)]
 mod views;
+#[cfg(windows)]
 mod win;
 
+#[cfg(windows)]
 use smooth_platform::{taskbar, util};
+#[cfg(windows)]
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+#[cfg(windows)]
 use windows::Win32::UI::HiDpi::*;
 
+#[cfg(windows)]
 const HELP: &str = "smooth [option]
   (nothing)     start, or open the settings of the running copy
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
@@ -38,8 +66,10 @@ const HELP: &str = "smooth [option]
   --version";
 
 /// How long to wait for Explorer where there is nothing else to do.
+#[cfg(windows)]
 const PATIENCE: Duration = Duration::from_secs(2);
 
+#[cfg(windows)]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
@@ -86,6 +116,7 @@ fn main() {
     }
 }
 
+#[cfg(windows)]
 fn run(trial: bool) {
     let since = Instant::now();
     while !guard::alone() {
@@ -121,6 +152,7 @@ fn run(trial: bool) {
 }
 
 /// Ends what cannot go on, without going back up the stack: the code for that would be a third of the program.
+#[cfg(windows)]
 fn panicked() -> ! {
     // Our own threads have names, and each does one thing. That one stops then, the rest goes on.
     if std::thread::current().name().is_some_and(|n| n != "main") {
@@ -129,4 +161,10 @@ fn panicked() -> ! {
     smooth_core::store::finish_writing();
     taskbar::give_back(PATIENCE);
     util::end_process(guard::PANIC)
+}
+
+#[cfg(target_os = "linux")]
+fn main() {
+    eprintln!("smooth: not ported to Linux yet");
+    std::process::exit(1);
 }

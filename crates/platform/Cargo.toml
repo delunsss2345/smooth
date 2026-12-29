@@ -7,8 +7,9 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
 smooth-core.workspace = true
+
 windows.workspace = true
 windows-core.workspace = true
 windows-collections.workspace = true
