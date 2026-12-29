@@ -191,10 +191,16 @@ pub fn calendar(typed: &str) -> Option<String> {
     (secure && !rest.is_empty()).then(|| format!("https://{rest}"))
 }
 
-/// Decode a local file URI. A host other than localhost must not turn into a network lookup.
-fn file_uri_path(uri: &str, windows: bool) -> Option<String> {
+/// A host other than localhost must not turn into a network lookup.
+fn file_uri_tail(uri: &str) -> Option<&str> {
     let (host, path) = uri.split_once('/')?;
-    if (!host.is_empty() && !host.eq_ignore_ascii_case("localhost")) || path.contains(['?', '#']) {
+    (host.is_empty() || host.eq_ignore_ascii_case("localhost")).then_some(path)
+}
+
+/// Decode a local file URI.
+fn file_uri_path(uri: &str, windows: bool) -> Option<String> {
+    let path = file_uri_tail(uri)?;
+    if path.contains(['?', '#']) {
         return None;
     }
     let mut bytes = path.bytes();
@@ -212,11 +218,18 @@ fn file_uri_path(uri: &str, windows: bool) -> Option<String> {
         }
         decoded.push(c);
     }
-    let path = String::from_utf8(decoded).ok()?;
+    local_file_path(&String::from_utf8(decoded).ok()?, windows)
+}
+
+/// The decoded path and the literal fallback must both be local.
+fn local_file_path(path: &str, windows: bool) -> Option<String> {
+    if path.contains('\0') {
+        return None;
+    }
     if windows {
         // Windows local file URLs name an absolute drive path, not a UNC or device path.
         let b = path.as_bytes();
-        (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')).then_some(path)
+        (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')).then(|| path.to_string())
     } else {
         // Do not convert an empty host and an encoded second slash into a remote path.
         (!path.starts_with('/')).then(|| format!("/{path}"))
@@ -227,17 +240,21 @@ fn file_uri_path(uri: &str, windows: bool) -> Option<String> {
 /// Local file:///… links and paths in quotes copied from Explorer are accepted too.
 pub fn calendar_file(typed: &str) -> Option<String> {
     let raw = typed.trim().trim_matches('"');
-    let uri = raw.split_once("://").filter(|(scheme, _)| scheme.eq_ignore_ascii_case("file"));
-    let decoded = match uri {
-        Some((_, tail)) => Some(file_uri_path(tail, cfg!(windows))?),
-        None => None,
+    let existing = |path: &str| {
+        let path = Path::new(path);
+        let ics = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ics"));
+        (ics && path.is_file()).then(|| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned())
     };
-    let path = Path::new(decoded.as_deref().unwrap_or(raw));
-    let ics = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ics"));
-    if !ics || !path.is_file() {
-        return None;
+    if let Some((_, tail)) = raw.split_once("://").filter(|(scheme, _)| scheme.eq_ignore_ascii_case("file")) {
+        // Prefer the URI's decoded file. Older versions also accepted unescaped names such
+        // as "Work #1.ics" or "100%.ics"; try that literal path if the decoded one is not a file.
+        file_uri_path(tail, cfg!(windows)).as_deref().and_then(existing).or_else(|| {
+            let path = local_file_path(file_uri_tail(tail)?, cfg!(windows))?;
+            existing(&path)
+        })
+    } else {
+        existing(raw)
     }
-    Some(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned())
 }
 
 /// A username, @mention or pasted GitHub profile address.
@@ -347,6 +364,32 @@ mod tests {
         assert_eq!(raw.as_deref(), absolute.to_str());
     }
     #[test]
+    fn literal_file_calendar_uris_still_work() {
+        let dir = std::env::temp_dir().join(format!("smooth-calendar-literal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let uri = |path: &Path| {
+            let slash = path.to_str().unwrap().replace('\\', "/");
+            if slash.starts_with('/') {
+                format!("file://{slash}")
+            } else {
+                format!("file:///{slash}")
+            }
+        };
+        for name in ["Work #1.ics", "100%.ics", "Literal%20name.ics"] {
+            let file = dir.join(name);
+            std::fs::write(&file, "").unwrap();
+            let expected = std::path::absolute(&file).unwrap().to_string_lossy().replace('\\', "/");
+            let got = calendar_file(&uri(&file)).map(|s| s.replace('\\', "/"));
+            assert_eq!(got.as_deref(), Some(expected.as_str()), "{name}");
+        }
+        // If both files exist, a genuinely encoded URI keeps its meaning.
+        let decoded = dir.join("Literal name.ics");
+        std::fs::write(&decoded, "").unwrap();
+        let expected = std::path::absolute(&decoded).unwrap().to_string_lossy().replace('\\', "/");
+        assert_eq!(calendar_file(&uri(&dir.join("Literal%20name.ics"))).map(|s| s.replace('\\', "/")).as_deref(), Some(expected.as_str()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn file_calendar_uris_are_local_paths_only() {
         let path = |s, windows| file_uri_path(s, windows);
         assert_eq!(path("/C:/My%20Calendar.ics", true).as_deref(), Some("C:/My Calendar.ics"));
@@ -355,6 +398,12 @@ mod tests {
         for bad in ["server/share/a.ics", "/%2fserver/share/a.ics", "/%ff.ics", "/a%.ics", "/a%00.ics", "/a.ics?x=1", "/a.ics#fragment"] {
             assert_eq!(path(bad, true), None, "{bad}");
             assert_eq!(path(bad, false), None, "{bad}");
+        }
+        let literal = |s, windows| local_file_path(file_uri_tail(s)?, windows);
+        assert_eq!(literal("/C:/Work #1.ics", true).as_deref(), Some("C:/Work #1.ics"));
+        assert_eq!(literal("/C:/100%.ics", true).as_deref(), Some("C:/100%.ics"));
+        for bad in ["server/share/a.ics", "//server/share/a.ics", "/\\\\?\\C:/a.ics", "/C:relative.ics", "/tmp/a.ics", "/C:/a\0.ics"] {
+            assert_eq!(literal(bad, true), None, "{bad:?}");
         }
         for bad in ["/%5c%5cserver/share/a.ics", "/C:relative.ics", "/tmp/a.ics"] {
             assert_eq!(path(bad, true), None, "{bad}");
