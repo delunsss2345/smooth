@@ -1,17 +1,22 @@
 //! Small helpers shared by the other modules.
+use smooth_core::color::{rgb, Contrast};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::*;
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetSystemWindowsDirectoryW};
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Time::*;
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
@@ -116,9 +121,49 @@ pub fn reg_text(root: HKEY, path: &str, name: &str) -> Option<String> {
 pub fn utf16(b: &[u8]) -> String {
     text(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>())
 }
+/// Which Windows this is.
 /// Live host backdrop blur requires Windows 11 (build 22000+).
 pub fn win11() -> bool {
-    reg_text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|s| s.parse::<u32>().ok()).is_some_and(|b| b >= 22000)
+    build() >= 22000
+}
+/// Which Windows this is.
+pub fn build() -> u32 {
+    static BUILD: OnceLock<u32> = OnceLock::new();
+    *BUILD.get_or_init(|| reg_text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|s| s.parse().ok()).unwrap_or(0))
+}
+/// Whether glass can show the windows behind it. Windows 10 needs a call without documentation for that, see `see_behind`.
+pub fn live_glass() -> bool {
+    win11() || build() >= 19041 && !BLIND.load(Ordering::Relaxed)
+}
+/// Set when that call has failed.
+static BLIND: AtomicBool = AtomicBool::new(false);
+/// Let a new window of Windows 10 show what is behind it. Has to come before anything is drawn there. Says whether it worked.
+pub fn see_behind(h: isize) -> bool {
+    #[repr(C)]
+    struct Accent {
+        state: i32,
+        flags: u32,
+        colour: u32,
+        animation: u32,
+    }
+    #[repr(C)]
+    struct Attribute {
+        which: u32,
+        data: *mut Accent,
+        size: usize,
+    }
+    type Set = unsafe extern "system" fn(HWND, *mut Attribute) -> BOOL;
+    // WCA_ACCENT_POLICY and ACCENT_ENABLE_HOSTBACKDROP.
+    let mut accent = Accent { state: 5, flags: 0, colour: 0, animation: 0 };
+    let mut what = Attribute { which: 19, data: &mut accent, size: size_of::<Accent>() };
+    let ok = !win11()
+        && live_glass()
+        && unsafe {
+            let set = GetModuleHandleW(w!("user32.dll")).ok().and_then(|m| GetProcAddress(m, s!("SetWindowCompositionAttribute")));
+            set.is_some_and(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, Set>(f)(hwnd(h), &mut what).as_bool())
+        };
+    BLIND.store(!ok, Ordering::Relaxed);
+    ok
 }
 pub fn reg_set_text(root: HKEY, path: &str, name: &str, value: &str) -> Result<()> {
     let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
@@ -213,6 +258,22 @@ pub fn set_all_dark(dark: bool) {
     unsafe { SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(w!("ImmersiveColorSet").as_ptr() as isize), SMTO_ABORTIFHUNG, 1000, None) };
 }
 
+/// The colours of the contrast theme, while one is on.
+pub fn contrast() -> Option<Contrast> {
+    unsafe {
+        let mut h = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+        SystemParametersInfoW(SPI_GETHIGHCONTRAST, h.cbSize, Some(&mut h as *mut _ as _), Default::default()).ok()?;
+        // Kept as 0x00bbggrr.
+        let c = |i| rgb(GetSysColor(i).swap_bytes() >> 8);
+        h.dwFlags.contains(HCF_HIGHCONTRASTON).then(|| Contrast {
+            window: c(COLOR_WINDOW),
+            text: c(COLOR_WINDOWTEXT),
+            highlight: c(COLOR_HIGHLIGHT),
+            highlight_text: c(COLOR_HIGHLIGHTTEXT),
+            link: c(COLOR_HOTLIGHT),
+        })
+    }
+}
 pub fn system_look() -> SystemLook {
     unsafe {
         let mut anim = BOOL(1);
@@ -385,6 +446,39 @@ pub fn reveal(path: &str) {
     run(&explorer(), &format!("/select,\"{path}\""), false);
 }
 
+/// Windows asks before it does this, and says so when it did not work. Blocks, as `recycle` does.
+pub fn empty_recycle_bin() {
+    for_dialogs();
+    unsafe {
+        let _ = SHEmptyRecycleBinW(None, None, 0);
+    }
+}
+/// Move files where they can be brought back from. Windows asks whatever it asks in Explorer, above all before they are
+/// gone for good, as on many a stick or network drive. `false` if they are still there.
+pub fn recycle(files: &[String]) -> bool {
+    if files.is_empty() || !files.iter().all(|f| can_go(f)) {
+        return false;
+    }
+    for_dialogs();
+    // An empty one ends the list.
+    let list: Vec<u16> = files.iter().flat_map(|f| f.encode_utf16().chain([0])).chain([0]).collect();
+    let flags = FOF_ALLOWUNDO | FOF_WANTNUKEWARNING;
+    let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(list.as_ptr()), fFlags: flags.0 as u16, ..Default::default() };
+    unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
+}
+/// Not a whole drive, and nothing that would be looked for in the folder we happen to be in.
+fn can_go(file: &str) -> bool {
+    let p = Path::new(file);
+    p.is_absolute() && p.file_name().is_some()
+}
+/// The dialogs of Windows want a thread of the old kind.
+fn for_dialogs() {
+    unsafe {
+        CoUninitialize();
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+}
+
 /// Bring a window to the front and give it the keyboard.
 pub fn foreground(w: HWND) {
     unsafe {
@@ -407,6 +501,18 @@ pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
     if let Err(e) = r {
         eprintln!("cannot start a thread: {e}");
     }
+}
+
+/// Ends the thread this runs on, here and now. What it holds stays as it is.
+pub fn end_thread() -> ! {
+    unsafe { ExitThread(0) }
+}
+/// Ends the program, here and now, without the goodbyes of the libraries: after a panic nobody knows what state they are in.
+pub fn end_process(code: u32) -> ! {
+    unsafe {
+        let _ = TerminateProcess(GetCurrentProcess(), code);
+    }
+    std::process::abort()
 }
 
 pub fn process_path(pid: u32) -> Option<String> {
@@ -448,6 +554,29 @@ pub fn user_name() -> String {
         }
     }
     std::env::var("USERNAME").unwrap_or_default()
+}
+
+/// The picture of the account, if one was ever chosen. Windows keeps it as files of several sizes.
+pub fn account_picture() -> Option<String> {
+    let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\{}", own_sid()?);
+    ["Image192", "Image208", "Image240", "Image448", "Image96"].into_iter().filter_map(|n| reg_text(HKEY_LOCAL_MACHINE, &key, n)).find(|p| Path::new(p).is_file())
+}
+/// The number of the account, the way the registry writes it.
+fn own_sid() -> Option<String> {
+    use windows::Win32::Security::*;
+    unsafe {
+        let mut t = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t).ok()?;
+        // As long as the longest one there can be.
+        let mut b = [0u64; 16];
+        let r = GetTokenInformation(t, TokenUser, Some(b.as_mut_ptr() as _), size_of_val(&b) as u32, &mut 0);
+        let _ = CloseHandle(t);
+        r.ok()?;
+        let sid = (*(b.as_ptr() as *const TOKEN_USER)).User.Sid;
+        let who = (*GetSidIdentifierAuthority(sid)).Value.iter().fold(0, |n, b| n << 8 | *b as u64);
+        let parts = (0..*GetSidSubAuthorityCount(sid) as u32).map(|i| *GetSidSubAuthority(sid, i));
+        Some(parts.fold(format!("S-1-{who}"), |s, p| format!("{s}-{p}")))
+    }
 }
 
 pub mod session {
@@ -547,12 +676,22 @@ pub fn give_back() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn no_whole_drive_goes_to_the_recycle_bin() {
+        assert!([r"C:\a.txt", r"D:\Old things\", r"\\server\share\a.txt"].iter().all(|f| super::can_go(f)));
+        assert!(![r"D:\", "D:", r"\\server\share", r"\\server\share\", "a.txt", r"\a.txt", r"D:\a\..", ""].iter().any(|f| super::can_go(f)));
+    }
+    #[test]
     fn a_file_that_is_too_long_is_not_read() {
         let p = std::env::temp_dir().join(format!("smooth-read-{}", std::process::id()));
         std::fs::write(&p, "12345").unwrap();
         assert_eq!((super::read_up_to(&p, 5).as_deref(), super::read_up_to(&p, 4)), (Some("12345"), None));
         std::fs::remove_file(&p).unwrap();
         assert_eq!(super::read(&p), None);
+    }
+    #[test]
+    fn the_number_of_the_account_is_the_one_in_the_registry() {
+        let sid = super::own_sid().unwrap();
+        assert!(!super::reg_keys(super::HKEY_USERS, &sid).is_empty());
     }
     #[test]
     fn knows_the_language_of_windows() {

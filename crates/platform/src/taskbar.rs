@@ -56,6 +56,19 @@ pub fn close_start() {
         let _ = unsafe { PostMessageW(Some(*b), WM_SYSCOMMAND, WPARAM(SC_TASKLIST as usize), LPARAM(0)) };
     }
 }
+/// Open the Start menu of Windows. A hidden taskbar may be deaf to the command, so the keys come first. Never both: the second
+/// would close it again.
+pub fn open_start() {
+    if !crate::keys::busy() && crate::keys::ctrl_esc() {
+        return;
+    }
+    if let Some(b) = explorer_bars().first() {
+        let mut explorer = 0;
+        unsafe { GetWindowThreadProcessId(*b, Some(&mut explorer)) };
+        let _ = unsafe { AllowSetForegroundWindow(explorer) };
+        close_start();
+    }
+}
 /// Open the window that runs a command, and bring it to the front. Waits for it, so not for the interface.
 pub fn run_dialog() -> bool {
     let Some(bar) = explorer_bars().first().copied() else { return false };
@@ -262,6 +275,7 @@ pub fn give_back(time: Duration) {
 }
 /// Put everything back. Safe to call at any time, from any process, but it waits for Explorer.
 pub fn restore() {
+    crate::tray::return_tasks();
     let Ok(t) = std::fs::read_to_string(note()) else { return };
     let bars = explorer_bars();
     if bars.is_empty() {

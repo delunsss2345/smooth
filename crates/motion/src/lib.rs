@@ -145,7 +145,7 @@ pub enum Speed {
 pub struct Motion {
     pub style: Style,
     pub speed: Speed,
-    /// Windows' "Animation effects" is off: everything arrives at once.
+    /// No animations are wanted: everything arrives at once.
     pub reduced: bool,
 }
 
@@ -182,6 +182,10 @@ impl Motion {
     /// Selection rings, dragged things finding their place, icon magnification.
     pub fn follow(&self) -> Option<Spring> {
         self.spring(22.0, 0.82)
+    }
+    /// One line of a song giving way to the next: slow enough to be seen, done long before the one after it.
+    pub fn verse(&self) -> (Option<Spring>, Duration) {
+        (self.spring(11.0, 0.85), self.time(240.0))
     }
     pub fn content_in(&self) -> Duration {
         self.time(150.0)

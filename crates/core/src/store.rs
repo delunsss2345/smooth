@@ -7,7 +7,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, SendError, Sender};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 /// Files that were there but could be neither read nor moved out of the way.
 static UNREAD: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
@@ -17,7 +18,7 @@ static UNREAD: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
 /// text is copied to `.bad` first.
 pub fn read(path: &Path) -> Option<String> {
     for wait in [0, 50, 150, 400, 900] {
-        std::thread::sleep(std::time::Duration::from_millis(wait));
+        std::thread::sleep(Duration::from_millis(wait));
         match std::fs::read(path) {
             Ok(b) => {
                 if let Some(b) = b.strip_prefix(&[0xff, 0xfe]) {
@@ -137,6 +138,9 @@ pub fn tidy(dir: &Path) {
     }
 }
 
+/// The writer of this program, for `finish_writing`.
+static WRITER: OnceLock<Sender<Job>> = OnceLock::new();
+
 /// Writes files one after the other on a thread of its own, so that nothing on the screen waits for the disk.
 pub struct Writer(Sender<Job>);
 enum Job {
@@ -161,6 +165,7 @@ impl Writer {
                 }
             }
         });
+        let _ = WRITER.set(to.clone());
         Writer(to)
     }
     /// An error here is one of the disk too: there was no thread to leave it to.
@@ -175,16 +180,25 @@ impl Writer {
     }
     /// Wait until everything is written. For the end of the program.
     pub fn finish(&self) {
-        let (to, done) = channel();
-        if self.0.send(Job::Done(to)).is_ok() {
-            let _ = done.recv();
-        }
+        finish(&self.0);
     }
 }
 impl Drop for Writer {
-    /// Also after a panic nothing that was to be written is lost.
     fn drop(&mut self) {
         self.finish();
+    }
+}
+fn finish(writer: &Sender<Job>) {
+    let (to, done) = channel();
+    if writer.send(Job::Done(to)).is_ok() {
+        // A disk that sleeps needs a few seconds. One that is gone is no reason to stay forever.
+        let _ = done.recv_timeout(Duration::from_secs(10));
+    }
+}
+/// The same for a program that ends where it stands: also after a panic nothing that was to be written is lost.
+pub fn finish_writing() {
+    if let Some(w) = WRITER.get() {
+        finish(w);
     }
 }
 
@@ -201,9 +215,12 @@ pub struct KeptTimer {
     pub focus: bool,
 }
 impl KeptTimer {
-    /// Milliseconds left now, if it still runs.
+    /// Milliseconds left now, if it still runs, or passed for one that counts up.
     pub fn now(&self, utc: i64) -> Option<i64> {
         let gone = if self.paused { 0 } else { (utc - self.at).max(0) * 1000 };
+        if self.total == 0 && self.at > 0 {
+            return Some(self.left + gone);
+        }
         Some(self.left - gone).filter(|l| self.total > 0 && *l > 0)
     }
 }
@@ -236,6 +253,14 @@ impl ScreenTime {
     }
     pub fn total(&self, day: Date) -> i64 {
         self.days.get(&day.key()).map_or(0, |d| d.values().sum())
+    }
+    /// All apps, those of the last day first, and of each day the most used.
+    pub fn lately(&self) -> impl Iterator<Item = &str> {
+        self.days.values().rev().flat_map(|day| {
+            let mut v: Vec<_> = day.iter().collect();
+            v.sort_by_key(|a| std::cmp::Reverse(a.1));
+            v.into_iter().map(|a| a.0.as_str())
+        })
     }
     pub fn top(&self, day: Date, n: usize) -> Vec<(String, i64)> {
         let mut v: Vec<_> = self.days.get(&day.key()).into_iter().flatten().map(|(a, s)| (a.clone(), *s)).collect();
@@ -288,6 +313,7 @@ mod tests {
         assert_eq!((t.now(1002), t.now(990), t.now(1090)), (Some(88_000), Some(90_000), None));
         assert_eq!(KeptTimer { paused: true, ..t }.now(5000), Some(90_000));
         assert_eq!(KeptTimer::default().now(0), None);
+        assert_eq!(KeptTimer { total: 0, ..t }.now(1002), Some(92_000), "a stopwatch has gone on");
     }
     #[test]
     fn forgets_only_what_is_not_the_users() {
