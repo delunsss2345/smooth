@@ -274,7 +274,19 @@ pub fn match_window(aumid: &str, exe: &str, title: &str, was: &str, apps: &[(&st
         (has(&title, &name) || has(&name, &title)).then_some((short, std::cmp::Reverse(long)))
     };
     let file = program.rsplit('\\').next().unwrap_or_default().to_lowercase();
-    let titled = all().filter(|j| alike(j).is_some()).max_by_key(alike);
+    let mut best = None;
+    let mut titled = None;
+    for j in all() {
+        if let Some(rank) = alike(&j) {
+            if best.is_none_or(|b| rank > b) {
+                best = Some(rank);
+                titled = Some(j);
+            } else if best == Some(rank) {
+                // A title that fits two apps equally does not say which one it is.
+                titled = None;
+            }
+        }
+    }
     titled.or_else(|| all().find(|j| apps[*j].0 == was)).or_else(|| all().find(|j| words(shared[*j]) == words(own_name(&file))))
 }
 
@@ -629,6 +641,21 @@ mod tests {
         assert_eq!(match_window("", window, "Loading", "", &apps, &[]), Some(0));
         // Pinned from such a window, it does not become the first app either.
         assert_eq!(mend(&s(&[window, "Guide"]), &[], &apps, &shared), s(&[window, "Guide"]));
+    }
+    #[test]
+    fn an_ambiguous_window_title_does_not_choose_an_arbitrary_app() {
+        let launcher = r"C:\Overwolf\OverwolfLauncher.exe";
+        let window = r"C:\Overwolf\0.300\OverwolfBrowser.exe";
+        let apps = [("Tracker", launcher), ("Overlay", launcher)];
+        let shared = ["Game Tracker", "Game Overlay"];
+        let of = |title: &str, was: &str| match_window("", window, title, was, &apps, &shared).map(|i| apps[i].0);
+        assert_eq!(of("Game", ""), None, "either name matches equally");
+        assert_eq!(of("Game", "Tracker"), Some("Tracker"), "a generic title must not move the known window");
+        assert_eq!(of("Game", "Overlay"), Some("Overlay"));
+        assert_eq!(of("Game Tracker", "Overlay"), Some("Tracker"), "a specific title still overrides the previous owner");
+        let reversed = [apps[1], apps[0]];
+        let names = [shared[1], shared[0]];
+        assert_eq!(match_window("", window, "Game", "", &reversed, &names), None, "app enumeration order should not decide");
     }
     #[test]
     fn an_app_with_a_second_shortcut_keeps_its_windows() {
