@@ -68,3 +68,8 @@ pub type Post<T> = Arc<dyn Fn(T) + Send + Sync>;
 
 #[cfg(windows)]
 pub use windows::core::{Error, Result};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::*;
