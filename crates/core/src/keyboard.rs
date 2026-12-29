@@ -19,6 +19,14 @@ pub struct Layout {
 pub fn label(all: &mut [Layout]) {
     let base = |l: &Layout| l.language.to_uppercase();
     let region = |l: &Layout| if l.region == "GB" { "UK".to_string() } else { l.region.clone() };
+    let numbered = |base: String, n: usize| {
+        let digits = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+        if n == 0 {
+            base
+        } else {
+            base + &((n + 1).to_string().bytes().map(|b| digits[(b - b'0') as usize]).collect::<String>())
+        }
+    };
     let labels: Vec<String> = all
         .iter()
         .enumerate()
@@ -34,8 +42,24 @@ pub fn label(all: &mut [Layout]) {
             };
             match same.iter().position(|k| *k == i) {
                 _ if same.iter().all(clear) => region(l),
-                Some(n) if n > 0 => format!("{}{}", base(l), ['²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'].get(n - 1).unwrap_or(&'⁺')),
+                Some(n) => numbered(base(l), n),
                 _ => base(l),
+            }
+        })
+        .collect();
+    // Two different languages may choose the same region (English and French in Canada).
+    // If so, number all layouts of both languages instead.
+    let conflicts: Vec<_> = all.iter().zip(&labels).filter(|(_, label)| labels.iter().filter(|other| *other == *label).count() > 1).map(|(l, _)| base(l)).collect();
+    let labels: Vec<_> = all
+        .iter()
+        .enumerate()
+        .zip(labels)
+        .map(|((i, l), short)| {
+            let lang = base(l);
+            if conflicts.contains(&lang) {
+                numbered(lang.clone(), all[..i].iter().filter(|o| base(o) == lang).count())
+            } else {
+                short
             }
         })
         .collect();
@@ -85,6 +109,21 @@ mod tests {
         assert_eq!(labels(&[("fr", "FR"), ("ca", "ES"), ("fr", "CA")]), ["FR", "CA", "FR²"], "not two languages under one name");
         assert_eq!(labels(&[("sr", ""), ("sr", "RS")]), ["SR", "SR²"]);
         assert_eq!(labels(&[("fil", "PH")]), ["FIL"]);
+    }
+    #[test]
+    fn regions_shared_by_different_languages_are_unambiguous() {
+        let all = [("en", "US"), ("en", "CA"), ("fr", "FR"), ("fr", "CA")];
+        let got = labels(&all);
+        assert_eq!(got, ["EN", "EN²", "FR", "FR²"]);
+        assert_eq!(labels(&[("en", "US"), ("en", "CA"), ("fr", "CA")]), ["US", "CA", "FR"]);
+        assert_eq!(labels(&[("en", "US"), ("en", "CA"), ("fr", "CA"), ("fr", "FR"), ("de", "DE"), ("de", "AT")]), ["EN", "EN²", "FR", "FR²", "DE", "AT"]);
+    }
+    #[test]
+    fn more_than_ten_layouts_of_one_language_are_unambiguous() {
+        let all = [("en", "US"); 12];
+        let got = labels(&all);
+        assert_eq!(got.iter().collect::<std::collections::HashSet<_>>().len(), all.len(), "{got:?}");
+        assert_eq!(&got[9..], ["EN¹⁰", "EN¹¹", "EN¹²"]);
     }
     #[test]
     fn what_an_input_method_writes() {
