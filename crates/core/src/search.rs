@@ -107,9 +107,11 @@ fn rank(query: &str, name: &str, slips: bool) -> Option<i32> {
 
 /// Whether each word of `query` is somewhere in one of the texts.
 pub fn mentions(query: &str, texts: &[&str]) -> bool {
-    let low = |s: &str| s.chars().map(fold).collect::<String>();
-    let texts: Vec<String> = texts.iter().map(|t| low(t)).collect();
-    query.split_whitespace().all(|w| texts.iter().any(|t| t.contains(&low(w))))
+    let texts: Vec<String> = texts.iter().map(|t| plain(t)).collect();
+    query.split_whitespace().all(|w| {
+        let w = plain(w);
+        !w.is_empty() && texts.iter().any(|t| t.contains(&w))
+    })
 }
 
 fn word_score(q: &[char], low: &[char], start: &dyn Fn(usize) -> bool) -> Option<i32> {
@@ -272,6 +274,18 @@ mod tests {
         assert!(["ukryw", "HIDE", "krawedzi hide", " "].iter().all(|q| mentions(q, &row)));
         assert!(!mentions("hide clock", &row));
     }
+    #[test]
+    fn settings_find_the_same_letters_as_start() {
+        let cases =
+            [("grosse", "Größe der App-Symbole"), ("große", "GROSSE DER APP-SYMBOLE"), ("coeur", "Cœur"), ("cai dat", "Ca\u{300}i đa\u{323}\u{306}t"), ("ca\u{300}i đa\u{323}\u{306}t", "Cài đặt")];
+        for (query, title) in cases {
+            assert!(score_exact(query, title).is_some(), "{query}");
+            assert!(mentions(query, &[title]), "{query} should find {title}");
+        }
+        assert!(!mentions("gross clock", &["Größe der App-Symbole", "Andere Einstellungen"]));
+        assert!(!mentions("\u{300}", &["Cài đặt"]));
+    }
+
     #[test]
     fn ranks() {
         let apps = ["Visual Studio Code", "Discord", "Disk Cleanup", "Microsoft Edge", "Settings", "Źródło", "Paint 3D", "Notepad++", "Steam"];

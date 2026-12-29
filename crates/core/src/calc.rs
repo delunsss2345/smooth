@@ -54,6 +54,17 @@ fn spaced(s: &str) -> bool {
     let other = |c: char| !c.is_ascii_digit() && c != '.';
     let words: Vec<&str> = s.split_whitespace().collect();
     words.windows(2).all(|w| {
+        // Scientific notation is one number; a space cannot separate the exponent from its mantissa or its digits.
+        let mantissa_end = |c: char| c.is_ascii_digit() || c == '.';
+        if w[0].ends_with(mantissa_end) && w[1].starts_with('e') {
+            return false;
+        }
+        if let Some((_, exponent)) = w[0].rsplit_once('e').filter(|(base, _)| base.ends_with(mantissa_end)) {
+            let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+            if digits.bytes().all(|b| b.is_ascii_digit()) && (w[1].starts_with(|c: char| c.is_ascii_digit()) || digits.is_empty() && w[1].starts_with(['+', '-'])) {
+                return false;
+            }
+        }
         let (a, b) = (w[0].rsplit(other).next().unwrap_or(""), w[1].split(other).next().unwrap_or(""));
         a.is_empty() || b.is_empty() || a.len() <= 3 && !a.contains('.') && b.split('.').next().is_some_and(|b| b.len() == 3)
     })
@@ -132,7 +143,7 @@ impl P {
     }
     /// Whether what was read since `from` is only a number with `%`.
     fn percentage(&self, from: usize) -> bool {
-        matches!(&self.c[from..self.i], [n @ .., '%'] if !n.is_empty() && n.iter().all(|c| c.is_ascii_digit() || *c == '.'))
+        matches!(&self.c[from..self.i], [n @ .., '%'] if n.first().is_some_and(|c| c.is_ascii_digit() || *c == '.') && n.iter().all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | '+' | '-')))
     }
     fn product(&mut self) -> Option<f64> {
         let mut v = self.unary()?;
@@ -182,6 +193,18 @@ impl P {
             self.i += 1;
         }
         if self.i > s {
+            if self.eat('e') {
+                if !self.eat('+') {
+                    self.eat('-');
+                }
+                let digits = self.i;
+                while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                    self.i += 1;
+                }
+                if self.i == digits {
+                    return None;
+                }
+            }
             return self.c[s..self.i].iter().collect::<String>().parse().ok();
         }
         while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
@@ -276,6 +299,24 @@ mod tests {
         assert_eq!(eval("(-1)^0", false, false), Some(1.0));
     }
     #[test]
+    fn scientific_results_can_be_reused() {
+        for comma in [false, true] {
+            let v = eval("1/8000000", comma, comma).unwrap();
+            let shown = show(v, comma);
+            assert_eq!(eval(&format!("{shown}*1"), comma, comma), Some(v), "{shown}");
+            assert_eq!(eval("1E-7*1e7", comma, comma), Some(1.0));
+            assert_eq!(eval("2e+3+1", comma, comma), Some(2001.0));
+            assert_eq!(eval("100+1e1%", comma, comma), Some(110.0));
+            assert_eq!(eval("100-2.5e1%", comma, comma), Some(75.0));
+            assert_eq!(eval("1e1%+1e1%", comma, comma), Some(0.2));
+            assert_eq!(eval("e*e", comma, comma), Some(std::f64::consts::E.powi(2)));
+            for bad in ["1e", "1e+", "1e2", "1e309*0", "1 e3+1", "1e 3+1", "1e- 3+1", "1e +3"] {
+                assert_eq!(eval(bad, comma, comma), None, "{bad}");
+            }
+        }
+    }
+
+    #[test]
     fn commas() {
         for (s, point, comma) in [
             ("5,000+500", "5500", "505"),
@@ -307,7 +348,7 @@ mod tests {
             assert_eq!(eval(s, false, false).map(|v| show(v, false)).as_deref(), Some(point), "{s}");
             let shown = eval(s, true, true).map(|v| show(v, true)).unwrap();
             assert_eq!(shown, comma, "{s} where decimals have a comma");
-            assert!(shown.contains('e') || eval(&format!("{shown}*1"), true, true) == eval(s, true, true), "{shown} can be used again");
+            assert!(eval(&format!("{shown}*1"), true, true) == eval(s, true, true), "{shown} can be used again");
         }
     }
 }
