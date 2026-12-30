@@ -65,6 +65,8 @@ struct Raw<'a> {
     start: Option<(i64, bool, Option<&'a Zone>)>,
     end: Option<(i64, Option<&'a Zone>)>,
     length: Option<i64>,
+    // Time units are elapsed even when they add up to a whole number of days.
+    elapsed_length: bool,
     rule: String,
     skip: Vec<i64>,
     /// Further days besides those of the rule.
@@ -377,7 +379,10 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
             "DESCRIPTION" | "URL" | "X-GOOGLE-CONFERENCE" | "X-MICROSOFT-SKYPETEAMSMEETINGURL" => r.link = r.link.take().or_else(|| meeting(&unescape(val)).map(str::to_string)),
             "DTSTART" => r.start = read(params, val),
             "DTEND" => r.end = read(params, val).map(|(t, _, zone)| (t, zone)),
-            "DURATION" => r.length = length(val),
+            "DURATION" => {
+                r.length = length(val);
+                r.elapsed_length = length(val.split('T').next().unwrap_or("")).unwrap_or(0) == 0;
+            }
             "RRULE" => r.rule = val.to_ascii_uppercase(),
             "EXDATE" => r.skip.extend(val.split(',').filter_map(|v| local(params, v))),
             "RDATE" => r.more.extend(val.split(',').filter_map(|v| extra(params, v))),
@@ -402,7 +407,7 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
         // one takes as long as the first really does. A length in days ends at the same time of the day.
         let real = match (r.end, r.length) {
             (Some((end, there)), _) => zone.zip(there).map(|(a, b)| (b.utc(end) - a.utc(first)).max(0)),
-            (None, length) => length.filter(|l| l % DAY != 0),
+            (None, length) => length.filter(|l| r.elapsed_length || l % DAY != 0),
         };
         let span = |t: i64, zone: Option<&Zone>| {
             let start = here(t, zone);
@@ -789,6 +794,27 @@ mod tests {
         assert_eq!(r, ["2:00 – 5:00", "2:00 – 4:00", "1:00 – 4:00"]);
         let r = ends("DTSTART:20260328T100000Z\nDURATION:P1D", spring, spring.at(60), (1, 2));
         assert_eq!(r, ["11:00 – 11:00"], "a day later at the same time");
+    }
+    #[test]
+    fn a_whole_number_of_hours_is_elapsed_time_even_across_clock_changes() {
+        let day = Date::new(2026, 3, 28);
+        let change = day.add(1).at(60);
+        let here = |utc| utc + if utc < change { 3600 } else { 7200 };
+        let event = |duration| format!("BEGIN:VEVENT\nDTSTART:20260328T100000Z\nDURATION:{duration}\nEND:VEVENT");
+        let times = |duration| {
+            let e = events(&event(duration), day, day.add(3), &here);
+            (e[0].start, e[0].end)
+        };
+        assert_eq!(times("P1D"), (day.at(11 * 60), day.add(1).at(11 * 60)));
+        assert_eq!(times("PT24H"), (day.at(11 * 60), day.add(1).at(12 * 60)));
+        assert_eq!(times("PT1440M"), times("PT24H"));
+        assert_eq!(times("PT86400S"), times("PT24H"));
+        assert_eq!(times("PT48H"), (day.at(11 * 60), day.add(2).at(12 * 60)));
+        let autumn = Date::new(2026, 10, 24);
+        let change = autumn.add(1).at(60);
+        let event = "BEGIN:VEVENT\nDTSTART:20261024T100000Z\nDURATION:PT24H\nRRULE:FREQ=DAILY;COUNT=2\nEND:VEVENT";
+        let times: Vec<_> = events(event, autumn, autumn.add(3), &|u| u + if u < change { 7200 } else { 3600 }).into_iter().map(|e| (e.start, e.end)).collect();
+        assert_eq!(times, [(autumn.at(12 * 60), autumn.add(1).at(11 * 60)), (autumn.add(1).at(11 * 60), autumn.add(2).at(11 * 60))]);
     }
     #[test]
     fn rules_that_name_months_and_days() {
