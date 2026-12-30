@@ -475,12 +475,13 @@ fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i6
     };
     let (places, mut dates, mut months) = (numbers("BYSETPOS"), numbers("BYMONTHDAY"), numbers("BYMONTH"));
     let freq = get("FREQ").unwrap_or("");
-    // "The 20th Monday": days named in a yearly rule without months are counted through the whole year.
-    let all_year = freq == "YEARLY" && get("BYMONTH").or(get("BYWEEKNO")).or(get("BYYEARDAY")).is_none() && !(by.is_empty() && dates.is_empty());
+    let year_days: Vec<_> = if freq == "YEARLY" { numbers("BYYEARDAY").into_iter().filter(|n| *n != 0).collect() } else { vec![] };
+    // "The 20th Monday" or "the 100th day": days named without a month are counted through the whole year.
+    let all_year = freq == "YEARLY" && get("BYMONTH").or(get("BYWEEKNO")).is_none() && !(by.is_empty() && dates.is_empty() && year_days.is_empty());
     if all_year {
         months.extend(1..=12);
     }
-    if matches!(freq, "MONTHLY" | "YEARLY") && by.is_empty() && dates.is_empty() {
+    if matches!(freq, "MONTHLY" | "YEARLY") && by.is_empty() && dates.is_empty() && year_days.is_empty() {
         dates.push(d0.d as i64);
     }
     months.retain(|m| (1..=12).contains(m));
@@ -504,12 +505,17 @@ fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i6
         let fits = |first: &Date, day: i64| {
             let len = first.month_len() as i64;
             let w = (first.weekday() + day as usize) % 7;
-            let (before, behind) = if all_year {
+            let in_year = || {
                 let date = first.days() + day;
                 (date - Date::new(first.y, 1, 1).days(), Date::new(first.y, 12, 31).days() - date)
-            } else {
-                (day, len - 1 - day)
             };
+            if !year_days.is_empty() {
+                let (before, behind) = in_year();
+                if year_days.binary_search(&(before + 1)).is_err() && year_days.binary_search(&(-behind - 1)).is_err() {
+                    return false;
+                }
+            }
+            let (before, behind) = if all_year { in_year() } else { (day, len - 1 - day) };
             let (nth, from_end) = (before / 7 + 1, -(behind / 7 + 1));
             (by.is_empty() || by.iter().any(|&(n, weekday)| w == weekday && (n == 0 || n == nth || n == from_end))) && on_date(day + 1, len)
         };
@@ -1006,5 +1012,19 @@ mod tests {
         assert_eq!(days("20260518", "BYDAY=20MO"), ["2026-05-18", "2027-05-17", "2028-05-15"], "the 20th Monday");
         assert_eq!(days("20260213", "BYDAY=FR;BYMONTHDAY=13"), ["2026-02-13", "2026-03-13", "2026-11-13"]);
         assert_eq!(days("20260105", ""), ["2026-01-05", "2027-01-05", "2028-01-05"]);
+    }
+    #[test]
+    fn yearly_year_days_are_counted_from_either_end() {
+        let days = |start: &str, rule: &str| {
+            let event = format!("BEGIN:VEVENT\nSUMMARY:x\nDTSTART:{start}T090000\nRRULE:FREQ=YEARLY;{rule}\nEND:VEVENT");
+            list(&event, Date::new(2026, 1, 1), 1100).into_iter().map(|e| e.1[..10].to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(days("20260410", "BYYEARDAY=100,200,300;COUNT=5"), ["2026-04-10", "2026-07-19", "2026-10-27", "2027-04-10", "2027-07-19"]);
+        assert_eq!(days("20260410", "BYYEARDAY=100;COUNT=3"), ["2026-04-10", "2027-04-10", "2028-04-09"], "leap years change the date of the hundredth day");
+        assert_eq!(days("20261231", "BYYEARDAY=-1,-366;COUNT=4"), ["2026-12-31", "2027-12-31", "2028-01-01", "2028-12-31"], "the 366th day from the end exists only in leap years");
+        assert_eq!(days("20260719", "BYYEARDAY=100,200,300;BYMONTH=4,7;BYSETPOS=-1;COUNT=2"), ["2026-07-19", "2027-07-19"], "month filtering precedes positions");
+        assert_eq!(days("20260410", "BYYEARDAY=100,200;INTERVAL=2;UNTIL=20280409T090000"), ["2026-04-10", "2026-07-19", "2028-04-09"]);
+        assert_eq!(days("20260410", "BYYEARDAY=100;BYMONTHDAY=10;COUNT=2"), ["2026-04-10", "2027-04-10"]);
+        assert_eq!(days("20260105", "BYYEARDAY=5,12,13;BYDAY=MO;COUNT=2"), ["2026-01-05", "2026-01-12"]);
     }
 }
