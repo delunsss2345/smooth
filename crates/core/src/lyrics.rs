@@ -27,7 +27,8 @@ fn time(s: &str) -> Option<f64> {
 /// Lines like `[01:02.50] words`, with several times in front if they are sung again.
 pub fn parse(lrc: &str) -> Vec<Line> {
     let (mut out, mut offset) = (vec![], 0.0);
-    for l in lrc.lines() {
+    // Some LRC text starts with the UTF-8 signature. It is not part of the first tag.
+    for l in lrc.strip_prefix('\u{feff}').unwrap_or(lrc).lines() {
         let (mut rest, mut times) = (l.trim(), vec![]);
         while let Some((tag, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
             if let Some(t) = time(tag) {
@@ -110,6 +111,19 @@ mod tests {
         assert_eq!(l, want.map(|(at, text)| Line { at, text: text.into() }));
         assert_eq!(parse("[offset:500]\n[00:02.00]a\n[00:00.10]b").iter().map(|l| l.at).collect::<Vec<_>>(), [0.0, 1.5]);
         assert_eq!([0.0, 12.5, 29.0, 500.0].map(|t| line_at(&l, t)), [None, Some(0), Some(1), Some(3)]);
+    }
+    #[test]
+    fn a_utf8_bom_does_not_hide_the_first_lyric_or_offset() {
+        let lines = "[00:01.00]first\r\n[00:02.00]second";
+        assert_eq!(parse(&format!("\u{feff}{lines}")), parse(lines));
+        let with_offset = format!("[offset:500]\r\n{lines}");
+        assert_eq!(parse(&format!("\u{feff}{with_offset}")), parse(&with_offset));
+        let answer = serde_json::json!([{"duration": 80.0, "syncedLyrics": format!("\u{feff}{lines}")}]);
+        let recordings = songs(&answer.to_string());
+        let recording = pick(&recordings, 80.0).expect("a two-line recording with a BOM is still synchronized");
+        assert_eq!(&*recording.lines, parse(lines));
+        assert_eq!(line_at(&recording.lines, 1.5), Some(0));
+        assert_eq!(parse("[00:01.00]text\u{feff}here")[0].text, "text\u{feff}here", "only a leading BOM is removed");
     }
     #[test]
     fn asks_for_the_song_itself() {
