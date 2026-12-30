@@ -294,9 +294,11 @@ pub fn codex(jsonl: &str, seen: i64) -> Option<Plan> {
         let mut windows = vec![];
         for k in ["primary", "secondary"] {
             let Some(w) = limits.get(k).filter(|w| w.is_object()) else { continue };
+            // One unavailable window does not make the other reading stale.
+            let Some(used) = percentage(w, &["used_percent", "usedPercent"]) else { continue };
             let long = num(w, &["window_minutes"]).map(|m| length(Some(m))).unwrap_or(if k == "primary" { 5 * 3600 } else { 7 * DAY });
             let resets_at = num(w, &["resets_at", "resetsAt", "reset_at"]).map(secs).or_else(|| num(w, &["resets_in_seconds"]).map(|t| seen + secs(t))).unwrap_or(0);
-            windows.push(Window { label: String::new(), used: percentage(w, &["used_percent", "usedPercent"])?, resets_at, length: long, worth: None });
+            windows.push(Window { label: String::new(), used, resets_at, length: long, worth: None });
         }
         (!windows.is_empty()).then(|| Plan { id: "codex".into(), name: "Codex".into(), maker: "Codex".into(), windows, seen, ..Default::default() })
     })
@@ -490,6 +492,26 @@ mod tests {
     fn reads_the_last_codex_line() {
         let f = "{\"payload\":{\"type\":\"token_count\",\"rate_limits\":{\"primary\":{\"used_percent\":10.0,\"window_minutes\":300,\"resets_at\":50}}}}\n{\"x\":1}\n{\"payload\":{\"rate_limits\":{\"primary\":{\"used_percent\":46.0,\"window_minutes\":300,\"resets_at\":99},\"secondary\":{\"used_percent\":61.0,\"window_minutes\":10080,\"resets_in_seconds\":10}}}}\nbroken rate_limits";
         assert_eq!(codex(f, 100).unwrap().windows, [win(46.0, 99, 18000), win(61.0, 110, 7 * DAY)]);
+    }
+    #[test]
+    fn one_unavailable_codex_window_does_not_hide_the_other() {
+        let old =
+            r#"{"timestamp":100,"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":10,"resets_at":500},"secondary":{"used_percent":20,"resets_at":1000}}}}"#;
+        let current =
+            r#"{"timestamp":200,"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":91,"resets_at":600},"secondary":{"used_percent":null,"resets_at":1000}}}}"#;
+        let lines = format!("{old}\n{current}");
+        let expected = [win(91.0, 600, 18000)];
+        let plan = codex(&lines, 300).unwrap();
+        assert_eq!((plan.seen, plan.windows.as_slice()), (200, &expected[..]));
+        let plan = newest_codex(&[(300, lines)], Some(150), |s| Some(s.as_bytes().to_vec())).unwrap();
+        assert_eq!((plan.seen, plan.windows.as_slice()), (200, &[win(91.0, 600, 18000)][..]));
+        assert_eq!(turn(10.0, plan.windows[0].used), Some(Turn::NearlyOut));
+        let current = r#"{"timestamp":200,"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":"NaN"},"secondary":{"used_percent":53,"resets_at":1000}}}}"#;
+        assert_eq!(codex(&format!("{old}\n{current}"), 300).unwrap().windows, [win(53.0, 1000, 7 * DAY)]);
+        let no_reading = current.replace("53", "null");
+        let plan = codex(&format!("{old}\n{no_reading}"), 300).unwrap();
+        assert_eq!((plan.seen, plan.windows.as_slice()), (100, &[win(10.0, 500, 18000), win(20.0, 1000, 7 * DAY)][..]));
+        assert!(codex(&no_reading, 300).is_none());
     }
     #[test]
     fn a_newer_reading_counts_even_in_a_file_that_looks_older() {
