@@ -21,6 +21,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::*;
+use windows::Win32::System::Variant::VT_EMPTY;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Shell::PropertiesSystem::*;
@@ -42,8 +43,26 @@ pub struct Win {
 #[derive(Clone)]
 struct Owner {
     aumid: String,
+    explicit: bool,
     exe: String,
     pid: u32,
+}
+impl Owner {
+    /// A window can name itself after it appeared, or change that name while it lives.
+    /// If the explicit ID was removed, fall back to the process again; an unreadable store is not a removal.
+    fn refresh(&mut self, h: HWND) {
+        match window_aumid(h) {
+            Ok(Some(aumid)) => {
+                self.aumid = aumid;
+                self.explicit = true;
+            }
+            Ok(None) if self.explicit => {
+                self.aumid = process_aumid(self.pid).unwrap_or_default();
+                self.explicit = false;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Remembers who owns which window, so listing them is cheap.
@@ -138,12 +157,15 @@ fn on_taskbar(h: HWND, away: impl FnOnce() -> bool) -> Option<Option<Aside>> {
     }
 }
 
-fn window_aumid(h: HWND) -> Option<String> {
+fn window_aumid(h: HWND) -> Result<Option<String>> {
     unsafe {
-        let s: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
-        let v = s.GetValue(&PKEY_AppUserModel_ID).ok()?;
-        let t = v.to_string();
-        (!t.is_empty()).then_some(t)
+        let s: IPropertyStore = SHGetPropertyStoreForWindow(h)?;
+        let v = s.GetValue(&PKEY_AppUserModel_ID)?;
+        if v.Anonymous.Anonymous.vt == VT_EMPTY {
+            return Ok(None);
+        }
+        let t = BSTR::try_from(&v)?.to_string();
+        Ok((!t.is_empty()).then_some(t))
     }
 }
 /// What a window of the browser `app` says about its profile: it tells the taskbar how to start its like again.
@@ -177,7 +199,8 @@ fn owner_of(h: HWND) -> Owner {
         if class(h) == "ApplicationFrameWindow" {
             pid = FindWindowExW(Some(h), None, w!("Windows.UI.Core.CoreWindow"), None).map_or(0, self::pid);
         }
-        Owner { aumid: window_aumid(h).or_else(|| process_aumid(pid)).unwrap_or_default(), exe: process_path(pid).unwrap_or_default(), pid }
+        let explicit = window_aumid(h).ok().flatten();
+        Owner { explicit: explicit.is_some(), aumid: explicit.or_else(|| process_aumid(pid)).unwrap_or_default(), exe: process_path(pid).unwrap_or_default(), pid }
     }
 }
 
@@ -213,7 +236,7 @@ impl Lister {
                 if t.is_empty() {
                     return None;
                 }
-                let o = owners.entry(id(h)).or_insert_with(|| owner_of(h)).clone();
+                let o = owners.entry(id(h)).and_modify(|o| o.refresh(h)).or_insert_with(|| owner_of(h)).clone();
                 let monitor = monitor_of(id(h));
                 Some((Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: minimized(id(h)), monitor }, aside))
             })
@@ -1081,6 +1104,53 @@ mod tests {
             for w in [plain, glass, tool] {
                 DestroyWindow(w).unwrap();
             }
+        }
+    }
+    #[test]
+    fn a_window_can_name_itself_after_its_first_listing() {
+        use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        use windows::Win32::System::Variant::VT_LPWSTR;
+
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap();
+            struct Apartment;
+            impl Drop for Apartment {
+                fn drop(&mut self) {
+                    unsafe { CoUninitialize() }
+                }
+            }
+            let _apartment = Apartment;
+            struct Window(HWND);
+            impl Drop for Window {
+                fn drop(&mut self) {
+                    unsafe {
+                        let store: Result<IPropertyStore> = SHGetPropertyStoreForWindow(self.0);
+                        if let Ok(store) = store {
+                            let _ = store.SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::default());
+                        }
+                        let _ = DestroyWindow(self.0);
+                    }
+                }
+            }
+            let w = Window(CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_APPWINDOW, w!("STATIC"), w!("late name"), WS_POPUP | WS_VISIBLE, -9000, -9000, 10, 10, None, None, None, None).unwrap());
+            let list = Lister::default();
+            let window = || list.list(false).into_iter().find(|(win, _)| win.hwnd == id(w.0)).unwrap().0;
+            let initial = window();
+            let s: IPropertyStore = SHGetPropertyStoreForWindow(w.0).unwrap();
+            for aumid in ["Smooth.Tests.FirstProfile", "Smooth.Tests.SecondProfile"] {
+                let mut value = PROPVARIANT::default();
+                // System.AppUserModel.ID is a VT_LPWSTR property. PROPVARIANT frees this copy.
+                let inner = &mut *value.Anonymous.Anonymous;
+                inner.Anonymous.pwszVal = SHStrDupW(&HSTRING::from(aumid)).unwrap();
+                inner.vt = VT_LPWSTR;
+                s.SetValue(&PKEY_AppUserModel_ID, &value).unwrap();
+                let named = window();
+                assert_eq!(named.aumid, aumid);
+                assert_eq!((named.pid, &named.exe), (initial.pid, &initial.exe));
+            }
+            s.SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::default()).unwrap();
+            assert_eq!(window().aumid, initial.aumid);
         }
     }
     #[test]
