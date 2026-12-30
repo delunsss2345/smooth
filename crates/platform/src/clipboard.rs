@@ -1,5 +1,7 @@
 //! Reading and writing the clipboard. Anything a password manager marks as secret is ignored.
 use crate::image::Pixels;
+#[path = "clipboard_read.rs"]
+mod clipboard_read;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -69,7 +71,9 @@ const PNG: PCWSTR = w!("PNG");
 /// # Safety
 /// `g` must be a live handle.
 pub unsafe fn text_in(g: HGLOBAL) -> Option<String> {
-    let b = unsafe { copy(g) }?;
+    text_bytes(&unsafe { copy(g) }?)
+}
+fn text_bytes(b: &[u8]) -> Option<String> {
     let t = crate::util::text(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>());
     (!t.trim().is_empty() && t.len() < LONGEST).then_some(t)
 }
@@ -105,19 +109,19 @@ pub fn reader() -> isize {
 /// open, before copying or decoding a potentially large bitmap. Zero is unknown.
 /// Nobody tells twice, so this waits up to two seconds for its turn: not for the thread with the windows.
 pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
-    unsafe {
-        let _open = Open::within(owner, 400)?;
-        let sequence = GetClipboardSequenceNumber();
-        if sequence != 0 && sequence == *last {
-            return None;
-        }
-        if secret() {
-            return None;
-        }
-        let clip = read_open()?;
-        *last = GetClipboardSequenceNumber();
-        Some(clip)
-    }
+    clipboard_read::changed(
+        last,
+        || unsafe { GetClipboardSequenceNumber() },
+        || Open::within(owner, 400),
+        || {
+            if secret() {
+                None
+            } else {
+                read_open()
+            }
+        },
+        Reading::finish,
+    )
 }
 
 fn has(format: u32) -> bool {
@@ -136,22 +140,37 @@ fn from_passwords(url: &[u8]) -> bool {
     url.starts_with(b"https://passwords.google.com/")
 }
 
-fn read_open() -> Option<Clip> {
+/// The clipboard bytes we own. Decoding text or a DIB needs no clipboard access.
+enum Reading {
+    Ready(Clip),
+    Text(Vec<u8>),
+    Dib(Vec<u8>),
+}
+impl Reading {
+    fn finish(self) -> Option<Clip> {
+        match self {
+            Self::Ready(clip) => Some(clip),
+            Self::Text(bytes) => text_bytes(&bytes).map(Clip::Text),
+            Self::Dib(bytes) => dib(&bytes).map(Clip::Image),
+        }
+    }
+}
+fn read_open() -> Option<Reading> {
     unsafe {
         if has(CF_HDROP.0 as u32) {
             let d = HDROP(GetClipboardData(CF_HDROP.0 as u32).ok()?.0);
-            return Some(Clip::Files(dropped(d))).filter(|c| *c != Clip::Files(vec![]));
+            return Some(Clip::Files(dropped(d))).filter(|c| *c != Clip::Files(vec![])).map(Reading::Ready);
         }
         if has(CF_UNICODETEXT.0 as u32) {
-            return text_in(HGLOBAL(GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?.0)).map(Clip::Text);
+            return bytes(CF_UNICODETEXT.0 as u32).map(Reading::Text);
         }
         // The usual bitmap knows nothing of transparency.
         let png = RegisterClipboardFormatW(PNG);
         if let Some(b) = has(png).then(|| bytes(png)).flatten().filter(|b| b.starts_with(b"\x89PNG\r\n\x1a\n")) {
-            return Some(Clip::Png(b));
+            return Some(Reading::Ready(Clip::Png(b)));
         }
         if has(CF_DIB.0 as u32) {
-            return dib(&bytes(CF_DIB.0 as u32)?).map(Clip::Image);
+            return bytes(CF_DIB.0 as u32).map(Reading::Dib);
         }
         None
     }
@@ -292,6 +311,14 @@ mod tests {
             assert!(!from_passwords(other.as_bytes()), "{other}");
         }
     }
+    #[test]
+    fn captured_text_keeps_its_existing_rules() {
+        let bytes = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+        assert_eq!(Reading::Text(bytes("Việt Nam\0discarded")).finish(), Some(Clip::Text("Việt Nam".into())));
+        assert_eq!(Reading::Text(bytes("   \0")).finish(), None);
+        assert_eq!(Reading::Text(bytes(&"a".repeat(LONGEST))).finish(), None);
+    }
+
     #[test]
     fn transparent_pictures_lie_on_white() {
         // Clear, half red (premultiplied), solid blue, above a row of black.
