@@ -195,6 +195,65 @@ pub fn read_text(lines: &[String]) -> String {
     lines.iter().map(joined).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\r\n")
 }
 
+/// Identity used in the stash's picture folder names.
+pub fn picture_sum(w: u32, h: u32, bgra: &[u8]) -> u64 {
+    let (chunks, tail) = bgra.as_chunks::<8>();
+    let mix = |sum: u64, chunk: &[u8; 8]| (sum.rotate_left(5) ^ u64::from_le_bytes(*chunk)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    let sum = chunks.iter().fold(w as u64 * 31 + h as u64, mix);
+    // An odd number of BGRA pixels leaves four bytes. The original hash ignored
+    // them, so a different last pixel could reuse the saved copy of another picture.
+    if tail.is_empty() {
+        sum
+    } else {
+        let mut last = [0; 8];
+        last[..tail.len()].copy_from_slice(tail);
+        mix(sum, &last)
+    }
+}
+
+#[cfg(test)]
+mod picture_sum_tests {
+    use super::*;
+
+    #[test]
+    fn different_final_pixels_get_different_stash_entries() {
+        let a = [0, 0, 255, 255];
+        let b = [255, 0, 0, 255];
+        let mut stash = Stash::default();
+        let item = |pixels: &[u8]| StashKind::Image(format!("{:016x}/Picture.png", picture_sum(1, 1, pixels)));
+        stash.push(item(&a), 1, None);
+        let first = stash.items[0].id;
+        stash.push(item(&b), 2, None);
+        assert_eq!(stash.items.len(), 2, "different pixels must not reuse the same picture path");
+        let second = stash.items[0].id;
+        assert_ne!(second, first);
+        let mut offers = ShotOffers::default();
+        let now = Instant::now();
+        assert!(offers.accept(first, now));
+        assert!(offers.accept(second, now + Duration::from_millis(140)), "different captures are never coalesced by the preview");
+        stash.push(item(&a), 3, None);
+        assert_eq!(stash.items.len(), 2, "an identical picture still deduplicates");
+        assert_eq!(stash.items[0].id, first);
+    }
+
+    #[test]
+    fn last_pixel_of_a_larger_odd_picture_is_part_of_its_identity() {
+        let a = [0, 0, 0, 255, 20, 30, 40, 255, 50, 60, 70, 255];
+        for i in 8..12 {
+            let mut b = a;
+            b[i] -= 1;
+            assert_ne!(picture_sum(3, 1, &a), picture_sum(3, 1, &b), "byte {i} must count");
+        }
+    }
+
+    #[test]
+    fn existing_even_picture_names_do_not_change() {
+        let bytes = [0, 0, 0, 255, 20, 30, 40, 255];
+        let old = (63u64.rotate_left(5) ^ u64::from_le_bytes(bytes)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        assert_eq!(picture_sum(2, 1, &bytes), old);
+    }
+}
+
 /// Is this file a picture, by its name?
 pub fn is_picture(path: &str) -> bool {
     let end = path.rsplit(['\\', '/']).next().and_then(|n| n.rsplit_once('.')).map(|(_, e)| e.to_ascii_lowercase());
