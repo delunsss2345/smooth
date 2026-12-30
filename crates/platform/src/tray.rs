@@ -307,8 +307,8 @@ impl Restart {
     }
 }
 
-/// While Explorer's window is in front, icons go there and never reach us. Afterwards the programs without an
-/// icon here are asked again. Those that have one are left alone: they would take it away and add it again.
+/// The routine retries ask only programs without an icon, not ones that would take it away and add it
+/// again. After Explorer was in front, existing icons also need a one-time refresh.
 fn without_icon(windows: impl IntoIterator<Item = isize>, icons: &[Icon], pid: impl Fn(isize) -> u32) -> Vec<isize> {
     let known: Vec<u32> = icons.iter().map(|i| pid(i.hwnd)).chain([std::process::id()]).collect();
     windows.into_iter().filter(|w| !known.contains(&pid(*w))).collect()
@@ -762,8 +762,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     }
                     ask = host.restart.tick(bar, first == Some(h), &host.icons, window_pid);
                     if back {
+                        // Even an icon already here may have missed a change while Explorer was first.
+                        // Ask its callback window once for this recovery, not at each ordinary timer tick.
                         let more = host.asked.missing(owners(), &host.icons, window_pid);
-                        ask.extend(more.into_iter().filter(|w| !ask.contains(w)).collect::<Vec<_>>());
+                        ask = smooth_core::tray_refresh::after_raise(std::mem::take(&mut ask), more, host.icons.iter().map(|i| i.hwnd), std::process::id(), window_pid(bar), window_pid);
                     }
                     (n != host.icons.len()).then(|| (host.post.clone(), host.icons.clone()))
                 });
@@ -1116,6 +1118,27 @@ mod tests {
         let icon = Icon { hwnd: 2, ..Default::default() };
         assert_eq!(without_icon(1..=5, &[icon], owner), [3, 4]);
         assert_eq!(without_icon(1..=5, &[], owner), [1, 2, 3, 4]);
+    }
+    #[test]
+    fn raising_after_explorer_refreshes_known_callbacks_without_using_up_missing_retries() {
+        let own = std::process::id();
+        let owner = |h| match h {
+            41 | 42 | 43 => own.wrapping_add(1),
+            50 => own.wrapping_add(2),
+            60 => own.wrapping_add(3),
+            _ => own,
+        };
+        let icons = [Icon { hwnd: 42, ..Default::default() }, Icon { hwnd: 43, ..Default::default() }, Icon { hwnd: 60, ..Default::default() }];
+        let mut asked = Asked::default();
+        // Normal startup and panel-open retries still exclude the existing icons' processes.
+        assert_eq!(asked.missing(vec![41, 42, 43, 50, 60], &icons, owner), [50]);
+        let missing = asked.missing(vec![41, 42, 43, 50, 60], &icons, owner);
+        let ask = smooth_core::tray_refresh::after_raise(vec![43], missing, icons.iter().map(|i| i.hwnd), own, owner(60), owner);
+        assert_eq!(ask, [43, 50, 42], "refresh only callback windows, without repeating the Explorer or restart request");
+        for _ in 2..TRIES {
+            assert_eq!(asked.missing(vec![41, 42, 43, 50, 60], &icons, owner), [50]);
+        }
+        assert!(asked.missing(vec![41, 42, 43, 50, 60], &icons, owner).is_empty());
     }
     #[test]
     fn nobody_is_asked_for_an_icon_forever() {
