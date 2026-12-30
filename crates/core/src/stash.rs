@@ -10,19 +10,25 @@ use std::time::{Duration, Instant, SystemTime};
 /// The clipboard can report the same capture more than once. Use the stash's
 /// content identity, never a global cooldown that would swallow different shots.
 #[derive(Default)]
-pub struct ShotOffers(Option<(u64, Instant)>);
+pub struct ShotOffers {
+    offered: Vec<(u64, Instant)>,
+    last: Option<Instant>,
+}
 
 impl ShotOffers {
     pub fn accept(&mut self, id: u64, now: Instant) -> bool {
-        if self.0.is_some_and(|(last, at)| last == id && now.saturating_duration_since(at) < Duration::from_millis(1250)) {
+        // Two different captures can arrive while a duplicate of the first is still on its way.
+        self.offered.retain(|&(_, at)| now.saturating_duration_since(at) < Duration::from_millis(1250));
+        if self.offered.iter().any(|&(last, _)| last == id) {
             return false;
         }
-        self.0 = Some((id, now));
+        self.offered.push((id, now));
+        self.last = Some(now);
         true
     }
 
     pub fn recent(&self, now: Instant) -> bool {
-        self.0.is_some_and(|(_, at)| now.saturating_duration_since(at) < Duration::from_secs(5))
+        self.last.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(5))
     }
 }
 
@@ -397,6 +403,24 @@ mod tests {
         assert!(offers.accept(2, at(1910)));
         assert!(offers.recent(at(1920)));
         assert!(!offers.recent(at(6910)));
+    }
+
+    #[test]
+    fn a_late_duplicate_cannot_replace_a_newer_screenshot() {
+        let mut offers = ShotOffers::default();
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        assert!(offers.accept(1, now));
+        assert!(offers.accept(2, at(500)));
+        assert!(!offers.accept(1, at(900)), "the first capture is still in its own duplicate window");
+        assert!(!offers.accept(2, at(1000)));
+        // A new copy of the first capture outside its original window is welcome.
+        assert!(offers.accept(1, at(1250)));
+        assert!(!offers.accept(2, at(1690)));
+        assert!(!offers.accept(1, at(2000)));
+        assert!(offers.recent(at(6249)));
+        assert!(!offers.recent(at(6250)), "rejected duplicate offers do not prolong the notification window");
+        assert!(offers.accept(2, at(6250)));
     }
 
     fn text(t: &str) -> StashKind {
