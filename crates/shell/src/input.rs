@@ -18,6 +18,7 @@ use smooth_core::finger::{self, Finger, Lift, Step, Under};
 use smooth_core::i18n::{plural, tr};
 use smooth_core::layout::{drop_at, drop_index, move_item, Item, Seat};
 use smooth_core::start::{Drag, Target, Tile};
+use smooth_core::tasks::pointer_moved;
 use smooth_core::{rect, Rect};
 use smooth_platform::{apps, audio, clipboard, keys, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -1916,9 +1917,17 @@ impl App {
     fn choose(&mut self, by: isize) {
         let n = self.st.switch.len();
         if n > 0 {
-            self.st.selected = (self.st.selected as isize + by).rem_euclid(n as isize) as usize;
-            self.dirty |= topic::VIEW;
+            self.keyboard_select((self.st.selected as isize + by).rem_euclid(n as isize) as usize);
         }
+    }
+    /// The keyboard takes over from hover until the pointer really moves again.
+    fn keyboard_select(&mut self, i: usize) {
+        self.st.selected = i;
+        if !self.st.cfg.switcher.by_click {
+            let at = self.pointer();
+            smooth_core::tasks::hold_switcher_hover(&mut self.switch_cursor, &mut self.st.pointed, at);
+        }
+        self.dirty |= topic::VIEW;
     }
     pub fn open_switcher(&mut self) {
         if keys::SWITCHING.load(Relaxed) && !self.switch_all.is_empty() {
@@ -1972,6 +1981,7 @@ impl App {
             VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1.0 } else { 1.0 }),
             VK_DELETE => {
                 if let Some(h) = self.st.switch.get(self.st.selected).copied() {
+                    self.keyboard_select(self.st.selected);
                     self.close_window(h);
                 }
                 return;
@@ -2006,8 +2016,7 @@ impl App {
             d(&a.1.r).total_cmp(&d(&b.1.r))
         });
         if let Some((i, _)) = best {
-            self.st.selected = i;
-            self.dirty |= topic::VIEW;
+            self.keyboard_select(i);
         }
     }
     fn filter_switcher(&mut self) {
@@ -2023,8 +2032,8 @@ impl App {
         };
         let v: Vec<isize> = self.switch_all.iter().filter(|h| fits(h)).copied().collect();
         self.st.switch = v;
-        self.st.selected = 0;
-        self.dirty |= topic::VIEW | topic::EDIT;
+        self.keyboard_select(0);
+        self.dirty |= topic::EDIT;
         if self.waiting(Tick::Switcher) {
             self.later(Tick::Switcher, 0);
         }
@@ -2399,17 +2408,6 @@ fn answer(open: Option<(&What, isize)>, key: &What, here: isize, any: bool) -> A
 /// later only where there is nothing to click.
 fn clicked_again(from: (i32, i32), at: (i32, i32), since: Duration, empty: bool) -> bool {
     !pointer_moved(&mut Some(from), at) && (empty || since < Duration::from_millis(500))
-}
-
-fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
-    match *origin {
-        Some(start) if (at.0 - start.0).abs().max((at.1 - start.1).abs()) <= 4 => false,
-        Some(_) => {
-            *origin = None;
-            true
-        }
-        None => true,
-    }
 }
 
 #[cfg(test)]

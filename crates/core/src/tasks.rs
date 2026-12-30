@@ -137,6 +137,24 @@ pub fn begin(windows: &[isize], recent: &[isize], minimized: bool, back: bool) -
     }
 }
 
+/// After keyboard navigation, wait for actual pointer movement before hover may choose a window again.
+pub fn hold_switcher_hover(origin: &mut Option<(i32, i32)>, pointed: &mut Option<isize>, at: (i32, i32)) {
+    *origin = Some(at);
+    *pointed = None;
+}
+
+/// Has the pointer moved more than the slop around its saved position? Release the hold when it has.
+pub fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
+    match *origin {
+        Some(start) if (at.0 - start.0).abs().max((at.1 - start.1).abs()) <= 4 => false,
+        Some(_) => {
+            *origin = None;
+            true
+        }
+        None => true,
+    }
+}
+
 /// Take window `gone` out of a list in which number `chosen` is selected. Returns the number that is selected now: the
 /// same window as before, or else the one that takes its place.
 pub fn leave(list: &mut Vec<isize>, chosen: usize, gone: isize) -> usize {
@@ -494,6 +512,22 @@ mod tests {
         used(&mut recent, video);
         used(&mut recent, game);
         assert_eq!(by_use(&[video, game, browser, notes], &recent), [game, video, browser, notes]);
+    }
+    #[test]
+    fn keyboard_navigation_holds_hover_again_after_it_was_released() {
+        let mut origin = Some((100, 100));
+        assert!(pointer_moved(&mut origin, (120, 100)));
+        let mut pointed = Some(1);
+        // The pointer chose a window. A later keyboard choice must not be replaced by a new hit under the same pointer.
+        hold_switcher_hover(&mut origin, &mut pointed, (120, 100));
+        assert_eq!(pointed, None);
+        assert!(!pointer_moved(&mut origin, (120, 100)));
+        assert!(!pointer_moved(&mut origin, (124, 97)));
+        assert!(pointer_moved(&mut origin, (125, 100)));
+        assert_eq!(origin, None);
+        pointed = Some(3);
+        hold_switcher_hover(&mut origin, &mut pointed, (125, 100));
+        assert_eq!((origin, pointed), (Some((125, 100)), None));
     }
     #[test]
     fn windows_that_were_never_used_keep_their_order() {
