@@ -18,8 +18,9 @@ impl Hush {
         }
         let ours = std::mem::take(&mut self.0);
         let back: Vec<String> = other.iter().filter(|x| ours.contains(x)).cloned().collect();
-        // Put out by somebody else: then all of them are meant.
-        if back.is_empty() {
+        // Put out by somebody else: then all of them are meant. If our devices are
+        // gone or already restored, leave those that were out before us alone.
+        if ours.is_empty() {
             other
         } else {
             back
@@ -38,6 +39,23 @@ mod tests {
         assert_eq!(out(&[]), None);
         assert_eq!(out(&all(&[("a", true), ("b", false)])), Some(false));
         assert_eq!(out(&all(&[("a", true), ("b", true)])), Some(true));
+    }
+    #[test]
+    fn unplugging_a_device_does_not_restore_devices_that_were_already_out() {
+        let mut h = Hush::default();
+        assert_eq!(h.set(&all(&[("usb microphone", false), ("built-in microphone", true)]), true), ["usb microphone"]);
+        // The USB microphone was disconnected; the built-in one was muted before us.
+        assert!(h.set(&all(&[("built-in microphone", true)]), false).is_empty());
+        // Without a preceding mute of our own, a later unmute still acts normally.
+        assert_eq!(h.set(&all(&[("built-in microphone", true)]), false), ["built-in microphone"]);
+    }
+
+    #[test]
+    fn restoring_only_our_devices_keeps_preexisting_disabled_radios_out() {
+        let mut h = Hush::default();
+        assert_eq!(h.set(&all(&[("Wi-Fi", false), ("Bluetooth", true)]), true), ["Wi-Fi"]);
+        // Wi-Fi was turned back on manually while the general airplane setting was active.
+        assert!(h.set(&all(&[("Wi-Fi", false), ("Bluetooth", true)]), false).is_empty());
     }
     #[test]
     fn what_was_out_before_stays_so() {
