@@ -498,8 +498,9 @@ pub struct Bar {
     pub backing: Backing,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
-    /// Extra distance along the bar between app button centres.
-    pub app_spacing: f32,
+    /// Gap between app icons in device-independent pixels. None preserves the 42 px slot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_icon_gap: Option<f32>,
     pub magnify: bool,
     /// How many times its size an icon has under the pointer.
     pub growth: f32,
@@ -770,7 +771,7 @@ impl Bar {
         self.growth = if self.growth.is_finite() { self.growth.clamp(Bar::GROWTH_MIN, Bar::GROWTH_MAX) } else { 1.4 };
         self.recent = self.recent.min(Bar::RECENT_MAX);
         self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
-        self.app_spacing = if self.app_spacing.is_finite() { self.app_spacing.clamp(Bar::APP_SPACING_MIN, Bar::APP_SPACING_MAX).round() } else { 0.0 };
+        self.app_icon_gap = self.app_icon_gap.filter(|gap| gap.is_finite()).map(|gap| gap.clamp(Bar::APP_SPACING_MIN, Bar::APP_SPACING_MAX).round());
     }
 }
 
@@ -829,8 +830,8 @@ impl Bar {
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
     pub const APP_SLOT: f32 = 42.0;
-    pub const APP_SPACING_MIN: f32 = -4.0;
-    pub const APP_SPACING_MAX: f32 = 20.0;
+    pub const APP_SPACING_MIN: f32 = 4.0;
+    pub const APP_SPACING_MAX: f32 = 32.0;
     pub const GROWTH_MIN: f32 = 1.1;
     pub const GROWTH_MAX: f32 = 1.8;
     pub const RECENT_MAX: u8 = 5;
@@ -840,9 +841,14 @@ impl Bar {
     pub fn floats(&self) -> bool {
         self.floating_panels || self.edge.upright()
     }
-    /// The extent of one app button along the bar, independent of its icon size.
+    /// The visible gap; an unset value keeps the layout of older configurations.
+    pub fn app_gap(&self) -> f32 {
+        self.app_icon_gap.unwrap_or(Self::APP_SLOT - self.icon_size)
+    }
+
+    /// The extent of an app button along the bar.
     pub fn app_slot(&self) -> f32 {
-        Self::APP_SLOT + self.app_spacing
+        self.icon_size + self.app_gap()
     }
 
     /// How far an icon really grows: big ones have less room before they lie on their neighbours.
@@ -1158,7 +1164,7 @@ impl Default for Bar {
             distance: 8.0,
             backing: Backing::Off,
             icon_size: 26.0,
-            app_spacing: 0.0,
+            app_icon_gap: None,
             magnify: true,
             growth: 1.4,
             hop: true,
@@ -1776,25 +1782,33 @@ mod tests {
     }
     #[test]
     fn app_spacing_is_kept_separately_from_icon_size() {
-        let c = Config::parse("[bar]\nicon_size = 30\napp_spacing = 12");
+        let c = Config::parse("[bar]\nicon_size = 28\napp_icon_gap = 20");
         let saved = serde_json::to_value(&c.bar).unwrap();
-        assert_eq!(saved["app_spacing"].as_f64(), Some(12.0));
-        assert_eq!((c.bar.icon_size, c.bar.app_slot()), (30.0, 54.0));
-        let restored = Config::parse(&c.text().unwrap());
-        assert_eq!((restored.bar.app_spacing, restored.bar.icon_size), (12.0, 30.0));
-        let reset = restored.reset(&["bar.app_spacing"]);
-        assert_eq!((reset.bar.app_slot(), reset.bar.icon_size), (42.0, 30.0));
-        assert_eq!(Config::parse("[bar]\nicon_size = 30").bar.app_slot(), 42.0);
+        assert_eq!(saved["app_icon_gap"].as_f64(), Some(20.0));
+        assert_eq!((c.bar.icon_size, c.bar.app_gap(), c.bar.app_slot()), (28.0, 20.0, 48.0));
+        let mut restored = Config::parse(&c.text().unwrap());
+        assert_eq!((restored.bar.app_icon_gap, restored.bar.icon_size), (Some(20.0), 28.0));
+        restored.bar.icon_size = 16.0;
+        assert_eq!((restored.bar.app_gap(), restored.bar.app_slot()), (20.0, 36.0));
+        let reset = restored.reset(&["bar.app_icon_gap"]);
+        assert_eq!((reset.bar.app_slot(), reset.bar.icon_size, reset.bar.app_icon_gap), (42.0, 16.0, None));
+        assert!(!reset.text().unwrap().contains("app_icon_gap"));
+        for size in 16..=32 {
+            let old = Config::parse(&format!("[bar]\nicon_size = {size}"));
+            assert_eq!(old.bar.app_slot(), 42.0);
+            assert_eq!(old.bar.app_gap(), 42.0 - size as f32);
+            assert_eq!(Config::parse(&old.text().unwrap()).bar.app_slot(), 42.0);
+        }
     }
     #[test]
     fn app_spacing_stays_in_bounds_and_changes_the_number_that_fits() {
         use crate::layout::fit_apps;
-        let slot = |s| Config::parse(&format!("[bar]\napp_spacing = {s}")).bar.app_slot();
-        assert_eq!([slot("-100"), slot("-2.6"), slot("0"), slot("20"), slot("100"), slot("nan"), slot("inf")], [38.0, 39.0, 42.0, 62.0, 62.0, 42.0, 42.0]);
+        let slot = |s| Config::parse(&format!("[bar]\nicon_size = 16\napp_icon_gap = {s}")).bar.app_slot();
+        assert_eq!([slot("-100"), slot("4.6"), slot("12"), slot("32"), slot("100"), slot("nan"), slot("inf")], [20.0, 21.0, 28.0, 48.0, 48.0, 42.0, 42.0]);
         let fit = |s| fit_apps(30, slot(s), 10.0 + slot(s), 500.0);
-        assert!(fit("-4") > fit("0") && fit("0") > fit("20"));
-        let c = Config::parse("[bar]\nicon_size = 32\ngrowth = 1.8\napp_spacing = -4");
-        assert!(c.bar.grows() * c.bar.icon_size <= 43.01);
+        assert!(fit("4") > fit("12") && fit("12") > fit("32"));
+        let c = Config::parse("[bar]\nicon_size = 32\ngrowth = 1.8\napp_icon_gap = 4");
+        assert!(c.bar.grows() * c.bar.icon_size <= 41.01);
     }
     #[test]
     fn a_bar_on_some_screens() {

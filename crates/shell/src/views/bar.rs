@@ -1030,7 +1030,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let start = st.cfg.bar.start_button;
     if start != StartButton::Hidden || !st.cfg.general.win_key || tasks.is_empty() {
         f.add(slot, |ui, r| {
-            let a = cell(r, edge, 36.0, 32.0);
+            let a = cell(r, edge, 36.0_f32.min(slot - 4.0), 32.0);
             let draw = match start {
                 StartButton::Squares => Drawn::Squares,
                 StartButton::Picture => st.cfg.bar.icons.get(START).and_then(|p| st.icon(p)).map_or(Drawn::Mark, |b| Drawn::Icon(b, 1.0)),
@@ -1080,7 +1080,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             };
             ui.out.sprites.push(Sprite { key: key.clone(), r: icon, draw, badge, magnify: true });
             if alert {
-                ui.p.fill(cell(r, edge, 36.0, 34.0), 11.0, c.warn.alpha(0.22));
+                ui.p.fill(cell(r, edge, 36.0_f32.min(slot - 4.0), 34.0), 11.0, c.warn.alpha(0.22));
             }
             if let Some(p) = progress {
                 // The dot grows along a line below it, or next to it from the bottom up. It comes first, since each goes
@@ -1119,13 +1119,13 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         f.add(slot, |ui, r| {
             let alert = tasks[n..].iter().any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
-            ui.spot(cell(r, edge, 36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
+            ui.spot(cell(r, edge, 36.0_f32.min(slot - 4.0), 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
         });
     }
     if st.cfg.bar.recycle_bin {
         f.add(slot, |ui, r| {
             ui.p.icon(g::DELETE, r, 18.0, c.dim);
-            let s = ui.spot(cell(r, edge, 38.0, 34.0), tr("Recycle Bin"), 11.0, Act::Url(BIN.into()));
+            let s = ui.spot(cell(r, edge, 38.0_f32.min(slot - 2.0), 34.0), tr("Recycle Bin"), 11.0, Act::Url(BIN.into()));
             s.alt = Act::Open(What::Menu(Menu::RecycleBin));
             s.tip = st.cfg.bar.labels.then(|| tr("Recycle Bin").into());
         });
@@ -1822,13 +1822,13 @@ mod tests {
         let easel = Easel::new();
         let mut st = State::new(Default::default(), plain());
         st.cfg.bar.recycle_bin = true;
-        st.cfg.bar.icon_size = 30.0;
+        st.cfg.bar.icon_size = 16.0;
         st.tasks = (0..3).map(|i| smooth_core::tasks::Task { id: format!("app{i}"), pinned: true, ..Default::default() }).collect();
         let ctx = Ctx { apps: 3, monitor: 0, w: 1920.0, h: 1080.0 };
         for edge in Edge::ALL.iter().copied() {
             st.cfg.bar.edge = edge;
-            for spacing in [Bar::APP_SPACING_MIN, 0.0, Bar::APP_SPACING_MAX] {
-                st.cfg.bar.app_spacing = spacing;
+            for spacing in [Bar::APP_SPACING_MIN, 20.0, Bar::APP_SPACING_MAX] {
+                st.cfg.bar.app_icon_gap = Some(spacing);
                 let slot = st.cfg.bar.app_slot();
                 let size = size(&st, &sh, ctx, Island::Apps);
                 assert_eq!(edge.turn(size), (10.0 + 5.0 * slot, H));
@@ -1836,8 +1836,12 @@ mod tests {
                 let sprite = |key: &str| out.sprites.iter().find(|s| s.key == key).unwrap().r;
                 let hit = |key: &str| out.spots.iter().find(|s| matches!(&s.act, Act::App(id) if id == key)).unwrap().r;
                 let (a, b) = (sprite("app0"), sprite("app1"));
-                assert_eq!((a.w, a.h, b.w, b.h), (30.0, 30.0, 30.0, 30.0));
+                assert_eq!((a.w, a.h, b.w, b.h), (16.0, 16.0, 16.0, 16.0));
                 assert_eq!(edge.turn(b.center_point()).0 - edge.turn(a.center_point()).0, slot);
+                assert_eq!(slot - a.w, spacing);
+                let start = out.spots.iter().find(|s| matches!(&s.act, Act::Toggle(What::Start))).unwrap().r;
+                let first = hit("app0");
+                assert!(edge.turn(start.center_point()).0 + edge.turn((start.w, start.h)).0 / 2.0 <= edge.turn(first.center_point()).0 - edge.turn((first.w, first.h)).0 / 2.0);
                 assert_eq!(edge.turn(hit("app0").center_point()).0, edge.turn(a.center_point()).0);
                 assert_eq!(edge.turn((hit("app0").w, hit("app0").h)), (slot - 4.0, 34.0));
                 let overflow = Ctx { apps: 2, ..ctx };

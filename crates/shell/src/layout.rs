@@ -483,15 +483,16 @@ mod tests {
             spread(&mut st);
             st.cfg.bar.edge = edge;
             st.cfg.bar.recycle_bin = true;
-            st.tasks = (0..30).map(|i| smooth_core::tasks::Task { id: i.to_string(), pinned: true, ..Default::default() }).collect();
+            st.cfg.bar.icon_size = 16.0;
+            st.tasks = (0..80).map(|i| smooth_core::tasks::Task { id: i.to_string(), pinned: true, ..Default::default() }).collect();
             let mut previous = usize::MAX;
-            for spacing in [Bar::APP_SPACING_MIN, 0.0, Bar::APP_SPACING_MAX] {
-                st.cfg.bar.app_spacing = spacing;
+            for spacing in [Bar::APP_SPACING_MIN, 20.0, Bar::APP_SPACING_MAX] {
+                st.cfg.bar.app_icon_gap = Some(spacing);
                 let all = islands(&st, &sh, &mut ctx, None);
                 let seats: Vec<_> = all.iter().map(|(_, r)| edge.seat((w, h), *r)).collect();
                 assert!(seats.windows(2).all(|p| p[0].end() + GAP <= p[1].at + 0.01));
                 assert!(seats.iter().all(|s| s.at >= MARGIN && s.end() <= 1280.0 - MARGIN));
-                assert!((1..30).contains(&ctx.apps) && ctx.apps <= previous);
+                assert!((1..80).contains(&ctx.apps) && ctx.apps <= previous);
                 previous = ctx.apps;
                 let apps = all.iter().find(|i| i.0 == Island::Apps).unwrap().1;
                 assert_eq!(edge.seat((w, h), apps).len, 10.0 + (ctx.apps + 3) as f32 * st.cfg.bar.app_slot(), "includes Start, More apps and Recycle Bin");

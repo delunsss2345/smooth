@@ -3615,7 +3615,7 @@ impl App {
             || was.bar.magnify != now.bar.magnify
             || was.bar.growth != now.bar.growth
             || was.bar.icon_size != now.bar.icon_size
-            || was.bar.app_spacing != now.bar.app_spacing
+            || was.bar.app_icon_gap != now.bar.app_icon_gap
         {
             self.after(Tick::Restyle, 0);
         }

@@ -413,7 +413,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
         ],
         Page::Apps => &[
             "bar.icon_size",
-            "bar.app_spacing",
+            "bar.app_icon_gap",
             "bar.magnify",
             "bar.growth",
             "bar.hop",
@@ -941,8 +941,8 @@ fn apps(l: &mut List) {
     l.section(tr("Icons of the apps"));
     let size = cfg.bar.icon_size;
     l.amount(tr("App icon size"), &format!("{} px", size as u32), (size - Bar::ICON_SIZE_MIN) / (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN), Slide::IconSize);
-    let spacing = (cfg.bar.app_spacing - Bar::APP_SPACING_MIN) / (Bar::APP_SPACING_MAX - Bar::APP_SPACING_MIN);
-    l.amount(tr("App icon spacing"), &format!("{} px", cfg.bar.app_slot() as u32), spacing, Slide::AppSpacing);
+    let spacing = (cfg.bar.app_gap() - Bar::APP_SPACING_MIN) / (Bar::APP_SPACING_MAX - Bar::APP_SPACING_MIN);
+    l.amount(tr("App icon spacing"), &format!("{} px", cfg.bar.app_gap() as u32), spacing, Slide::AppSpacing);
     l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
     if cfg.bar.magnify {
         let v = (cfg.bar.growth - Bar::GROWTH_MIN) / (Bar::GROWTH_MAX - Bar::GROWTH_MIN);
