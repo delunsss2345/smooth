@@ -205,17 +205,29 @@ pub fn badge(xml: &str) -> Option<String> {
 }
 
 fn attr(tag: &str, name: &str) -> Option<String> {
-    let mut at = 0;
+    // Most callers give only the portion after the element's name; the manifest
+    // lookup also includes that name. Read complete quoted values before looking
+    // at the next attribute, so text inside them never becomes another attribute.
+    let mut rest = if tag.starts_with(char::is_whitespace) { tag } else { &tag[tag.find(char::is_whitespace)?..] };
     loop {
-        let i = at + tag[at..].find(name)?;
-        at = i + name.len();
-        let Some(v) = tag[at..].trim_start().strip_prefix('=').map(str::trim_start) else { continue };
-        if !tag[..i].ends_with(char::is_whitespace) {
-            continue;
+        rest = rest.trim_start();
+        let end = rest.find(|c: char| c.is_whitespace() || c == '=')?;
+        let key = &rest[..end];
+        if key.is_empty() {
+            return None;
         }
-        let q = v.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-        let v = &v[1..];
-        return Some(plain(&v[..v.find(q)?]));
+        let value = rest[end..].trim_start().strip_prefix('=')?.trim_start();
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let value = &value[1..];
+        let i = value.find(quote)?;
+        if key == name {
+            return Some(plain(&value[..i]));
+        }
+        rest = &value[i + 1..];
+        // A following attribute must be separated by whitespace.
+        if !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
     }
 }
 fn plain(s: &str) -> String {
@@ -278,6 +290,16 @@ mod tests {
         let xml = "<toast><visual><binding><?data <text>not visible</text>?><!-- <text placement='attribution'>false source</text> --><text><![CDATA[Real <text>]]></text><text placement='attribution'>actual source</text></binding></visual></toast>";
         assert_eq!(lines(xml, &[]), ["Real <text>"]);
         assert_eq!(source(xml, &[]).as_deref(), Some("actual source"));
+    }
+    #[test]
+    fn attribute_words_inside_values_are_not_attributes() {
+        let xml = r#"<toast><visual><binding><text lang="example placement='attribution'">Message</text><text placement="attribution">Origin</text></binding></visual></toast>"#;
+        assert_eq!(lines(xml, &[]), ["Message"]);
+        assert_eq!(source(xml, &[]).as_deref(), Some("Origin"));
+        let xml = r#"<image alt="Pic placement='appLogoOverride'" placement="hero" src="C:/hero.png"/><image alt="A hint-crop='circle'" src="C:/profile.png" placement='appLogoOverride'/>"#;
+        assert_eq!(face(xml), Some(Face { path: "C:\\profile.png".into(), round: false }));
+        assert_eq!(attr(r#" other="x name='not it'" name = 'real &amp; value'"#, "name").as_deref(), Some("real & value"));
+        assert_eq!(attr(r#" other='x name="not it"'"#, "name"), None);
     }
     #[test]
     fn names_those_who_wrote_the_most() {
