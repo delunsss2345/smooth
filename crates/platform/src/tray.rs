@@ -1123,7 +1123,7 @@ mod tests {
     fn raising_after_explorer_refreshes_known_callbacks_without_using_up_missing_retries() {
         let own = std::process::id();
         let owner = |h| match h {
-            41 | 42 | 43 => own.wrapping_add(1),
+            41..=43 => own.wrapping_add(1),
             50 => own.wrapping_add(2),
             60 => own.wrapping_add(3),
             _ => own,
