@@ -1,7 +1,7 @@
 //! Where the islands go: side by side, a row in the middle of the screen and one at each end. On an upright bar a row is
 //! a column, and what is a width here is a height there.
 
-use crate::config::Edge;
+use crate::config::{Edge, Island};
 use crate::{rect, Rect};
 
 /// A place as the bar sees it: where along the bar it begins and how long it is, how far from the edge of the screen it
@@ -163,6 +163,19 @@ pub fn make_room<K: Copy + PartialEq>(row: &[Placed<K>], new: Placed<K>, width: 
         x += p.w + gap;
     }
     out
+}
+
+/// Islands with no place among those that should be showing. Neither an empty tray nor a pill hidden at rest needs a place.
+pub fn missing_islands(on: impl Iterator<Item = Island>, placed: impl Fn(Island) -> bool, empty_tray: bool, idle_pill: bool) -> Vec<Island> {
+    on.filter(|i| {
+        let absent_on_purpose = match i {
+            Island::Tray => empty_tray,
+            Island::Pill => idle_pill,
+            _ => false,
+        };
+        !absent_on_purpose && !placed(*i)
+    })
+    .collect()
 }
 
 /// How many apps fit. With overflow one slot goes to the "more" button.
@@ -414,6 +427,17 @@ mod tests {
         assert!(even(&p) && p.last().unwrap().x + p.last().unwrap().w <= 992.0);
         assert_eq!(names(&p), "spa", "the outermost gives way");
     }
+    #[test]
+    fn only_islands_missing_for_lack_of_room_are_reported() {
+        use Island::{Apps, Github, Pill, Status, Tray};
+        let on = || [Apps, Pill, Status, Tray, Github].into_iter();
+        let placed = |i| [Apps, Status].contains(&i);
+        assert_eq!(missing_islands(on(), placed, true, true), [Github]);
+        assert_eq!(missing_islands(on(), placed, true, false), [Pill, Github]);
+        assert_eq!(missing_islands(on(), placed, false, true), [Tray, Github]);
+        assert_eq!(missing_islands(on().filter(|i| *i != Github), placed, true, true), []);
+    }
+
     #[test]
     fn overflow_keeps_room_for_more() {
         assert_eq!(fit_apps(5, 40.0, 10.0, 210.0), 5);

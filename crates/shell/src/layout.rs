@@ -159,8 +159,9 @@ pub fn anchored(what: &What, from: Rect, places: &[(Island, Rect)]) -> Rect {
 /// Islands that are switched on and find no room on a screen.
 pub fn no_room(st: &State, sh: &Shared, mut ctx: Ctx) -> Vec<Island> {
     let there = islands(st, sh, &mut ctx, None);
-    let empty = |i: Island| i == Island::Tray && st.cfg.bar.edge.turn(bar::size(st, sh, ctx, i)).0 == 0.0;
-    st.islands_on(ctx.monitor).filter(|i| !empty(*i) && !there.iter().any(|t| t.0 == *i)).collect()
+    let empty_tray = st.cfg.bar.edge.turn(bar::size(st, sh, ctx, Island::Tray)).0 == 0.0;
+    let idle_pill = st.pill_away(ctx.monitor);
+    smooth_core::layout::missing_islands(st.islands_on(ctx.monitor), |i| there.iter().any(|t| t.0 == i), empty_tray, idle_pill)
 }
 /// Where along the bar a pill of that length goes when it comes out without the others: into the middle, or to its end.
 pub fn alone(st: &State, ctx: Ctx, len: f32) -> f32 {
@@ -724,6 +725,23 @@ mod tests {
         let lost = no_room(&st, &sh, screen(800.0, 600.0).0);
         assert!(lost.contains(&Island::Github) && lost.iter().all(|i| !i.fixed() && *i != Island::Tray), "{lost:?}");
     }
+    #[test]
+    fn an_idle_hidden_pill_does_not_raise_a_space_warning() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(2560.0, 1440.0);
+        st.cfg.pill.at_rest = AtRest::Nothing;
+        for edge in Edge::ALL.iter().copied() {
+            st.cfg.bar.edge = edge;
+            assert!(st.pill_away(ctx.monitor));
+            assert!(!islands(&st, &sh, &mut ctx, None).iter().any(|i| i.0 == Island::Pill));
+            assert!(!no_room(&st, &sh, ctx).contains(&Island::Pill));
+        }
+        st.cfg.pill.at_rest = AtRest::Greeting;
+        assert!(!st.pill_away(ctx.monitor));
+        assert!(islands(&st, &sh, &mut ctx, None).iter().any(|i| i.0 == Island::Pill));
+        assert!(!no_room(&st, &sh, ctx).contains(&Island::Pill));
+    }
+
     #[test]
     fn the_bar_keeps_its_distance() {
         let sh = shared();
