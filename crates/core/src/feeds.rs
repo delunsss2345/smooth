@@ -244,10 +244,16 @@ pub fn contributions(html: &str) -> Vec<(Date, u8, u32)> {
 pub fn vdf(text: &str, key: &str) -> Vec<String> {
     text.lines()
         .filter_map(|l| {
-            let mut rest = l.chars();
-            // The next thing in quotes, as it was meant.
+            let mut rest = l.chars().peekable();
+            // The next thing in quotes, unless the line has become a comment.
             let mut quoted = || {
-                rest.find(|c| *c == '"')?;
+                loop {
+                    match rest.next()? {
+                        '"' => break,
+                        '/' if rest.peek() == Some(&'/') => return None,
+                        _ => {}
+                    }
+                }
                 let mut s = String::new();
                 loop {
                     match rest.next()? {
@@ -418,6 +424,21 @@ mod tests {
     fn steam_names_may_have_quotes() {
         assert_eq!(vdf(r#""name" "The \"Best\" Game""#, "name"), [r#"The "Best" Game"#]);
         assert_eq!(vdf(r#""path" "D:\\Games""#, "path"), [r"D:\Games"]);
+    }
+    #[test]
+    fn steam_ignores_commented_key_values() {
+        let text = r#"
+            // "name" "Old name"
+            "name" // "Not a real value"
+            "name" "The \"Best\" Game" // "name" "Other"
+            "name" "http://example.test"
+        "#;
+        assert_eq!(vdf(text, "name"), [r#"The "Best" Game"#, "http://example.test"]);
+        let libraries = r#"
+            // "path" "C:\\Old"
+            "path" "D:\\Games"
+        "#;
+        assert_eq!(vdf(libraries, "path"), [r"D:\Games"]);
     }
     #[test]
     fn reads_steam() {
