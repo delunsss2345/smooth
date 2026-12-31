@@ -138,7 +138,17 @@ impl TextBox {
         let (a, b) = self.selection();
         // Nothing that is typed here is longer; a whole log pasted by mistake is.
         const MOST: usize = 2000;
-        let clean: String = clean.chars().take(MOST.saturating_sub(self.len() - (b - a))).collect();
+        let room = MOST.saturating_sub(self.len() - (b - a));
+        // Look one character beyond the limit to see whether it cuts a sign in two.
+        let chars: Vec<char> = clean.chars().take(room + 1).collect();
+        let mut end = room.min(chars.len());
+        while joined(&chars, end) {
+            end -= 1;
+        }
+        if end == 0 && !chars.is_empty() {
+            return; // Nothing fits: leave the selection untouched.
+        }
+        let clean: String = chars[..end].iter().collect();
         self.replace(a, b, &clean);
     }
     fn to(&self, m: Move) -> usize {
@@ -240,6 +250,34 @@ mod tests {
         assert_eq!(t.text, "one 3");
         t.insert("a\r\nb");
         assert_eq!(t.text, "one a b3");
+    }
+    #[test]
+    fn paste_limits_do_not_cut_a_sign_in_half() {
+        for sign in ["🇻🇳", "❤️", "👍🏽", "a\u{301}", "👨‍👩‍👧"] {
+            let room = sign.chars().count() - 1;
+            let head = "x".repeat(2000 - room);
+            let mut t = TextBox::new(&head);
+            t.insert(sign);
+            assert_eq!(t.text, head, "{sign}");
+            t.insert("y");
+            assert_eq!(t.text, format!("{head}y"));
+            t.insert(sign);
+            assert_eq!(t.text, format!("{head}y"));
+        }
+        // A whole sign that fits still goes in, and a following sign is cut off.
+        let head = "x".repeat(1997);
+        let mut t = TextBox::new(&head);
+        t.insert("a🇻🇳b");
+        assert_eq!(t.text, format!("{head}a🇻🇳"));
+        t.select_all();
+        t.insert(&format!("{}🇻🇳", "x".repeat(1999)));
+        assert_eq!(t.text, "x".repeat(1999));
+        // If none of the pasted text fits, do not lose the selected character.
+        let mut t = TextBox::new(&"x".repeat(2000));
+        t.go(Move::Left, true);
+        t.insert("🇻🇳");
+        assert_eq!(t.text, "x".repeat(2000));
+        assert_eq!(t.selected(), "x");
     }
     #[test]
     fn an_emoji_is_one_sign() {
