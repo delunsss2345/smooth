@@ -10,6 +10,14 @@ use smooth_core::{rect, Rect};
 
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
+/// Keep the date and settings button available with either heading hidden.
+fn head_height(st: &State) -> f32 {
+    if st.cfg.home.greeting || st.cfg.home.clock {
+        50.0
+    } else {
+        36.0
+    }
+}
 /// The list under the tabs, with three notifications in it, and with six.
 const LIST: f32 = 186.0;
 const LIST_MOST: f32 = 406.0;
@@ -54,7 +62,7 @@ struct Parts {
 }
 impl Parts {
     fn height(&self, st: &State, weeks: usize) -> f32 {
-        let mut y = PAD + 50.0 + 12.0;
+        let mut y = PAD + head_height(st) + 12.0;
         if self.media {
             y += 116.0 + 10.0;
         }
@@ -133,7 +141,7 @@ pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let parts = parts(st, ui.ctx);
     let mut a = ui.p.area().inset(PAD, PAD);
-    let mut head = a.cut_top(50.0);
+    let mut head = a.cut_top(head_height(st));
     a.cut_top(12.0);
     let set = head.cut_right(36.0);
     ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
@@ -144,16 +152,21 @@ pub fn draw(ui: &mut Ui) {
         ui.spot(b, &tr("Update to {}").replace("{}", &r.version.to_string()), 15.0, Act::Open(What::Update));
         head.cut_right(8.0);
     }
-    let time = st.clock(minutes(st.now));
-    let w = ui.p.measure(&time, 30.0, 600) + 6.0;
-    ui.right(&time, head.cut_right(w), 30.0, 600, c.text);
-    head.cut_right(10.0);
-    ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
+    if st.cfg.home.clock {
+        let time = st.clock(minutes(st.now));
+        let w = ui.p.measure(&time, 30.0, 600) + 6.0;
+        ui.right(&time, head.cut_right(w), 30.0, 600, c.text);
+        head.cut_right(10.0);
+    }
+    if st.cfg.home.greeting {
+        ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
+    }
     let mut date = capital(&st.long_date(st.today()));
     if let Some(d) = st.second(st.today()) {
         date += &format!(" · {}", d.full);
     }
-    ui.text(&date, rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
+    let date_y = if st.cfg.home.greeting { head.y + 28.0 } else { head.cy() - 9.0 };
+    ui.text(&date, rect(head.x, date_y, head.w, 18.0), 12.5, 400, c.dim);
 
     if parts.media {
         media(ui, a.cut_top(116.0));
@@ -724,6 +737,42 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn hiding_the_home_heading_keeps_controls_and_media_reachable() {
+        let easel = Easel::new();
+        let (ctx, mut st) = (screen(1080.0), state());
+        st.track = Some(smooth_platform::media::Track {
+            app: "player".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            cover: None,
+            playing: true,
+            position: 0.0,
+            duration: 200.0,
+            at: std::time::Instant::now(),
+            can_next: true,
+            can_prev: true,
+            can_seek: true,
+            source: Some(0),
+            sources: 1,
+        });
+        st.tab = Tab::Notes;
+        st.notes = notes(2);
+        let normal = size(&st, ctx).1;
+        for (greeting, clock) in [(true, true), (false, true), (true, false), (false, false)] {
+            st.cfg.home.greeting = greeting;
+            st.cfg.home.clock = clock;
+            for rtl in [false, true] {
+                st.rtl = rtl;
+                let dims = size(&st, ctx);
+                assert_eq!(dims.1, normal - if greeting || clock { 0.0 } else { 14.0 });
+                let out = easel.draw(&st, ctx, dims, draw);
+                assert!(out.spots.iter().any(|s| matches!(s.act, Act::Open(What::Settings(Page::General)))));
+                assert!(out.spots.iter().any(|s| matches!(s.act, Act::Media(_))));
+                assert!(out.spots.iter().any(|s| matches!(s.act, Act::NotesClear)));
+            }
+        }
+    }
     #[test]
     fn many_notifications_do_not_push_the_button_to_clear_them_out_of_sight() {
         let easel = Easel::new();

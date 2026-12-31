@@ -941,6 +941,10 @@ impl QuickCfg {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Home {
+    /// The greeting at the top of Home, independently of the pill at rest.
+    pub greeting: bool,
+    /// The time at the top of Home, independently of the clock on the bar.
+    pub clock: bool,
     pub media: bool,
     /// The pill shows a new song for a moment, whatever else it has to say.
     pub new_songs: bool,
@@ -1222,6 +1226,8 @@ impl Default for PillCfg {
 impl Default for Home {
     fn default() -> Self {
         Self {
+            greeting: true,
+            clock: true,
             media: true,
             new_songs: false,
             timer: true,
@@ -1570,6 +1576,23 @@ mod tests {
         assert_eq!(c.status, Status { date: DateShows::Full, ..Default::default() });
         assert_eq!((c.bar, c.general), Default::default());
         assert!(Config::default().with("nothing.date = 1").is_none() && Config::default().with("full").is_none());
+    }
+    #[test]
+    fn home_heading_choices_are_independent_and_keep_old_settings() {
+        let old = Config::parse("[home]\nmedia = false");
+        assert!(old.home.greeting && old.home.clock && !old.home.media);
+        for greeting in [false, true] {
+            for clock in [false, true] {
+                let c = old.with(&format!("[home]\ngreeting = {greeting}\nclock = {clock}")).unwrap();
+                let saved = Config::parse(&c.text().unwrap());
+                assert_eq!((saved.home.greeting, saved.home.clock), (greeting, clock));
+                assert!(!saved.home.media);
+                assert_eq!(saved.pill, old.pill);
+                assert_eq!(saved.status, old.status);
+                let reset = saved.reset(&["home.greeting", "home.clock"]);
+                assert_eq!(reset, old);
+            }
+        }
     }
     #[test]
     fn symbols_stay_until_they_are_hidden() {
