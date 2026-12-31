@@ -1435,6 +1435,17 @@ fn short_url(u: &str) -> String {
 mod tests {
     use super::*;
     #[test]
+    fn resetting_app_settings_restores_automatic_spacing() {
+        let c = Config::parse("[bar]\nicon_size = 16\napp_icon_gap = 12");
+        assert_eq!(c.bar.app_slot(), 28.0);
+        for p in [Page::Apps, Page::About] {
+            let restored = c.reset(&reset(p).1);
+            assert_eq!(restored.bar.app_icon_gap, None);
+            assert_eq!(restored.bar.app_slot(), 42.0);
+        }
+    }
+
+    #[test]
     fn every_setting_is_on_one_page_or_stays_when_all_start_over() {
         // What people have put together themselves, or what is not on a page at all.
         let stays = [
@@ -1474,10 +1485,10 @@ mod tests {
                 assert!(all.contains(&name.as_str()), "{name} is on no page, see keys_of");
             }
         }
-        // A key that was renamed would not be reset any more.
+        // A key that was renamed would not be reset any more; optional defaults can be null.
         for name in on_pages {
             let (section, key) = name.split_once('.').unwrap();
-            assert!(!first[section][key].is_null(), "{name}");
+            assert!(first.get(section).and_then(|s| s.get(key)).is_some(), "{name}");
         }
     }
 }

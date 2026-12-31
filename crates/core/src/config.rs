@@ -499,7 +499,6 @@ pub struct Bar {
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     /// Gap between app icons in device-independent pixels. None preserves the 42 px slot.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub app_icon_gap: Option<f32>,
     pub magnify: bool,
     /// How many times its size an icon has under the pointer.
