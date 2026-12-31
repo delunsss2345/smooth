@@ -116,12 +116,14 @@ impl Weather {
     }
     /// What the sun does next, and when: whether it rises.
     pub fn sun(&self) -> Option<(bool, i64)> {
-        let mut days = self.days.iter().skip_while(|d| d.date < self.at.0);
-        let (rise, set) = days.next()?.sun?;
+        // A missing daily row must not make the following day stand for today.
+        // The displayed time has no date, so do not skip over tomorrow either.
+        let sun_on = |date| self.days.iter().find(|d| d.date == date)?.sun;
+        let (rise, set) = sun_on(self.at.0)?;
         match self.at.1 {
             now if now < rise => Some((true, rise)),
             now if now < set => Some((false, set)),
-            _ => Some((true, days.next()?.sun?.0)),
+            _ => Some((true, sun_on(self.at.0.add(1))?.0)),
         }
     }
 }
@@ -380,6 +382,32 @@ mod tests {
         assert_eq!(w.sun(), Some((true, 7 * 60 + 40)));
         w.days[1].sun = None;
         assert_eq!(w.sun(), None, "a night without an end");
+    }
+    #[test]
+    fn a_missing_day_does_not_borrow_another_days_sun() {
+        // Open-Meteo may lack a weather code for one day. The parser omits
+        // that daily row, even though other readings may be present.
+        let mut data = serde_json::json!({
+            "current": {"time": "2026-12-24T11:15", "weather_code": 0, "temperature_2m": 2, "apparent_temperature": 1, "wind_speed_10m": 4, "relative_humidity_2m": 80},
+            "hourly": {"time": []},
+            "daily": {
+                "time": ["2026-12-24", "2026-12-25", "2026-12-26"],
+                "weather_code": [null, 0, 0],
+                "temperature_2m_min": [1, 2, 3],
+                "temperature_2m_max": [4, 5, 6],
+                "sunrise": ["2026-12-24T07:40", "2026-12-25T07:41", "2026-12-26T07:42"],
+                "sunset": ["2026-12-24T15:29", "2026-12-25T15:30", "2026-12-26T15:31"]
+            }
+        });
+        let w = weather(&data.to_string()).unwrap();
+        assert_eq!(w.days[0].date, Date::new(2026, 12, 25));
+        assert_eq!(w.sun(), None, "today's next event is unknown");
+        data["daily"]["weather_code"][0] = 0.into();
+        assert_eq!(weather(&data.to_string()).unwrap().sun(), Some((false, 15 * 60 + 29)));
+        data["current"]["time"] = "2026-12-24T23:00".into();
+        assert_eq!(weather(&data.to_string()).unwrap().sun(), Some((true, 7 * 60 + 41)));
+        data["daily"]["weather_code"][1] = serde_json::Value::Null;
+        assert_eq!(weather(&data.to_string()).unwrap().sun(), None, "tomorrow is missing; the day after is not tomorrow");
     }
     #[test]
     fn air_by_two_indexes() {
