@@ -311,6 +311,9 @@ pub enum Act {
     StashPin(u64),
     StashDelete(u64),
     StashClear,
+    StashChoose,
+    StashChooseItem(u64),
+    StashDeleteChosen,
     /// Copy the words in a picture.
     Words(String),
     /// Look at what is selected in the list with all the room there is, or go back to the list.
@@ -756,6 +759,7 @@ pub struct State {
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
+    pub clip_batch: smooth_core::stash::BatchSelection,
     /// Which of them, in search, in that list and in the switcher.
     pub selected: usize,
     /// What is selected in that list has all the room.
@@ -950,6 +954,7 @@ impl State {
             open_folders: Default::default(),
             pin_drag: None,
             clips: vec![],
+            clip_batch: Default::default(),
             sort: Sort::All,
             selected: 0,
             peek: false,

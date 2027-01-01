@@ -231,6 +231,43 @@ pub fn is_shot(program: &str, keys: Option<u64>) -> bool {
     TAKERS.iter().any(|t| p.starts_with(t)) || HELPERS.contains(&p.as_str()) && keys.is_some_and(|s| s <= 60)
 }
 
+/// Temporary selection in the full clipboard list. Only visible, explicitly chosen IDs may be deleted.
+#[derive(Debug, Default)]
+pub struct BatchSelection(Option<HashSet<u64>>);
+impl BatchSelection {
+    pub fn active(&self) -> bool {
+        self.0.is_some()
+    }
+    pub fn count(&self) -> usize {
+        self.0.as_ref().map_or(0, HashSet::len)
+    }
+    pub fn contains(&self, id: u64) -> bool {
+        self.0.as_ref().is_some_and(|ids| ids.contains(&id))
+    }
+    pub fn start(&mut self) {
+        self.0 = Some(HashSet::new());
+    }
+    pub fn cancel(&mut self) {
+        self.0 = None;
+    }
+    pub fn toggle(&mut self, id: u64) {
+        if let Some(ids) = &mut self.0 {
+            if !ids.insert(id) {
+                ids.remove(&id);
+            }
+        }
+    }
+    /// A new filter or an expired item may hide a selection. Never delete it invisibly.
+    pub fn retain_visible(&mut self, visible: &[u64]) {
+        if let Some(ids) = &mut self.0 {
+            ids.retain(|id| visible.contains(id));
+        }
+    }
+    pub fn take(&mut self) -> HashSet<u64> {
+        self.0.take().unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Stash {
     #[serde(serialize_with = "lasting")]
@@ -295,7 +332,14 @@ impl Stash {
         self.items.iter().find(|i| i.id == id)
     }
     pub fn remove(&mut self, id: u64) -> Vec<String> {
-        let (gone, keep) = std::mem::take(&mut self.items).into_iter().partition(|i| i.id == id);
+        self.remove_where(|i| i.id == id)
+    }
+    /// Explicitly chosen entries, including pinned entries if individually selected.
+    pub fn remove_many(&mut self, ids: &HashSet<u64>) -> Vec<String> {
+        self.remove_where(|i| ids.contains(&i.id))
+    }
+    fn remove_where(&mut self, remove: impl Fn(&StashItem) -> bool) -> Vec<String> {
+        let (gone, keep) = std::mem::take(&mut self.items).into_iter().partition(remove);
         self.items = keep;
         images(&gone)
     }
@@ -407,6 +451,47 @@ mod tests {
     }
     const SHOT: Picture = Picture { w: 8, h: 6, bytes: 900, shot: true };
 
+    #[test]
+    fn batch_selects_ids_not_rows_and_drops_hidden_items() {
+        let mut b = BatchSelection::default();
+        b.toggle(2);
+        assert_eq!(b.count(), 0);
+        b.start();
+        b.toggle(2);
+        b.toggle(4);
+        b.toggle(4);
+        b.toggle(7);
+        assert!(b.active() && b.contains(2) && !b.contains(4));
+        b.retain_visible(&[7, 9, 2]);
+        assert_eq!(b.count(), 2);
+        b.retain_visible(&[9, 2]);
+        assert_eq!(b.take(), HashSet::from([2]));
+        assert!(!b.active() && b.take().is_empty());
+        b.start();
+        b.toggle(9);
+        b.cancel();
+        assert!(!b.active() && b.take().is_empty());
+    }
+    #[test]
+    fn batch_removes_explicit_entries_and_returns_images_not_copied_files() {
+        let mut s = Stash::default();
+        s.push(text("keep"), 1, None);
+        s.items[0].pinned = true;
+        let keep = s.items[0].id;
+        s.push(image("selected"), 2, Some(SHOT));
+        let shot = s.items[0].id;
+        s.push(StashKind::Files(vec!["external.png".into()]), 3, None);
+        let external = s.items[0].id;
+        s.push(image("other"), 4, Some(SHOT));
+        let other = s.items[0].id;
+        assert_eq!(s.remove_many(&HashSet::from([shot, external, 999])), ["selected.png"]);
+        assert_eq!(s.items.iter().map(|i| i.id).collect::<Vec<_>>(), [other, keep]);
+        assert!(s.get(keep).unwrap().pinned);
+        assert!(s.remove_many(&HashSet::new()).is_empty());
+        // A pinned item survives Clear, but explicit deletion still works.
+        assert!(s.remove_many(&HashSet::from([keep])).is_empty());
+        assert!(s.get(keep).is_none());
+    }
     #[test]
     fn moves_up_and_forgets() {
         let mut s = Stash::default();

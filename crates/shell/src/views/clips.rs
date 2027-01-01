@@ -15,6 +15,7 @@ const TOP: f32 = 44.0;
 const LIST: f32 = 440.0;
 const ROW: f32 = 56.0;
 const HEAD: f32 = 28.0;
+const FOOT: f32 = 28.0;
 /// Pictures stand next to each other when there is nothing else in the list.
 pub const COLS: usize = 4;
 const CELL: f32 = 138.0;
@@ -22,7 +23,7 @@ const CELL: f32 = 138.0;
 pub const PAGE: usize = 6;
 
 pub fn size(ctx: Ctx) -> (f32, f32) {
-    (800.0f32.min(ctx.w - 24.0), (PAD + TOP + 12.0 + LIST + 12.0 + 20.0 + PAD).min(ctx.h - 24.0))
+    (800.0f32.min(ctx.w - 24.0), (PAD + TOP + 12.0 + LIST + 12.0 + FOOT + PAD).min(ctx.h - 24.0))
 }
 fn grid(st: &State) -> bool {
     st.sort == Sort::Pictures
@@ -37,7 +38,7 @@ pub fn draw(ui: &mut Ui) {
     ui.segments(top.cut_right(w.min(top.w * 0.55)), &sorts);
     top.cut_right(10.0);
     // What is kept for good stays, so there has to be something else to clear.
-    if st.clips.iter().any(|id| st.stash.get(*id).is_some_and(|i| !i.pinned)) {
+    if !st.clip_batch.active() && st.clips.iter().any(|id| st.stash.get(*id).is_some_and(|i| !i.pinned)) {
         let b = top.cut_left(TOP);
         top.cut_left(10.0);
         // The shape of the field it stands next to.
@@ -50,27 +51,46 @@ pub fn draw(ui: &mut Ui) {
     ui.field(top, Field::Clips, tr("Search what you copied"), Some(g::SEARCH), 15.0);
     a.cut_top(12.0);
 
-    let mut foot = a.cut_bottom(20.0);
+    let mut foot = a.cut_bottom(FOOT);
     a.cut_bottom(12.0);
-    let n = plural(st.clips.len() as u64, "item", "items");
+    let n = plural(if st.clip_batch.active() { st.clip_batch.count() } else { st.clips.len() } as u64, "item", "items");
     let w = ui.p.measure(&n, 11.5, 400) + 4.0;
     ui.right(&n, foot.cut_right(w), 11.5, 400, c.faint);
-    // With something typed, the space belongs to the search.
-    let space = (!st.peek && st.draft(Field::Clips).is_empty()).then(|| (tr("Space"), tr("Enlarge")));
-    for (key, what) in [("Enter", tr("Paste")), ("Ctrl + Enter", tr("Only copy"))].into_iter().chain(space).chain([
-        ("Ctrl + P", tr("Keep")),
-        ("Del", tr("Delete")),
-        ("Esc", if st.peek { tr("Back") } else { tr("Close") }),
-    ]) {
-        if foot.w < ui.p.measure(key, 11.0, 600) + ui.p.measure(what, 11.5, 400) + 19.0 {
-            break;
+    if st.clip_batch.active() {
+        let cancel = tr("Cancel");
+        let w = ui.p.measure(cancel, 13.0, 600) + 24.0;
+        ui.button(foot.cut_left(w.min(foot.w)), None, cancel, Kind::Normal, Act::StashChoose);
+        foot.cut_left(8.0);
+        if st.clip_batch.count() > 0 {
+            let delete = tr("Delete");
+            let w = ui.p.measure(delete, 13.0, 600) + 44.0;
+            ui.button(foot.cut_left(w.min(foot.w)), Some(g::DELETE), delete, Kind::Primary, Act::StashDeleteChosen);
         }
-        let k = foot.cut_left(ui.p.measure(key, 11.0, 600) + 12.0);
-        ui.plate(k, 6.0, c.track);
-        ui.center(key, k, 11.0, 600, c.dim);
-        foot.cut_left(7.0);
-        let w = ui.p.measure(what, 11.5, 400) + 18.0;
-        ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
+    } else {
+        if !st.peek && !st.clips.is_empty() {
+            let choose = tr("Choose");
+            let w = ui.p.measure(choose, 13.0, 600) + 44.0;
+            ui.button(foot.cut_left(w.min(foot.w)), Some(g::CHECK), choose, Kind::Normal, Act::StashChoose);
+            foot.cut_left(10.0);
+        }
+        // With something typed, the space belongs to the search.
+        let space = (!st.peek && st.draft(Field::Clips).is_empty()).then(|| (tr("Space"), tr("Enlarge")));
+        for (key, what) in [("Enter", tr("Paste")), ("Ctrl + Enter", tr("Only copy"))].into_iter().chain(space).chain([
+            ("Ctrl + P", tr("Keep")),
+            ("Del", tr("Delete")),
+            ("Esc", if st.peek { tr("Back") } else { tr("Close") }),
+        ]) {
+            if foot.w < ui.p.measure(key, 11.0, 600) + ui.p.measure(what, 11.5, 400) + 19.0 {
+                break;
+            }
+            let key_w = ui.p.measure(key, 11.0, 600) + 12.0;
+            let k = foot.cut_left(key_w).center(key_w, 20.0);
+            ui.plate(k, 6.0, c.track);
+            ui.center(key, k, 11.0, 600, c.dim);
+            foot.cut_left(7.0);
+            let w = ui.p.measure(what, 11.5, 400) + 18.0;
+            ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
+        }
     }
 
     if st.clips.is_empty() {
@@ -92,13 +112,15 @@ pub fn draw(ui: &mut Ui) {
         ui.out.body = Some((a, st.clips.len().div_ceil(COLS) as f32 * CELL));
         return;
     }
-    let side = a.cut_right(a.w * 0.42);
-    a.cut_right(14.0);
+    if !st.clip_batch.active() {
+        let side = a.cut_right(a.w * 0.42);
+        a.cut_right(14.0);
+        if let Some(i) = chosen {
+            closer(ui, i, side);
+        }
+    }
     let pins = pins(st);
     ui.out.body = Some((a, st.clips.len() as f32 * ROW + if pins > 0 { HEAD * if pins < st.clips.len() { 2.0 } else { 1.0 } } else { 0.0 }));
-    if let Some(i) = chosen {
-        closer(ui, i, side);
-    }
 }
 
 fn sort_name(s: Sort) -> &'static str {
@@ -136,7 +158,7 @@ pub fn body(ui: &mut Ui) {
         let r = a.cut_top(ROW);
         if let Some(i) = st.stash.get(*id) {
             row(ui, i, r, n);
-            if n == st.selected {
+            if n == st.selected && !st.clip_batch.active() {
                 chosen = Some((i, r));
             }
         }
@@ -166,10 +188,27 @@ fn choice(ui: &mut Ui, i: &StashItem, q: Rect, radius: f32, n: usize) {
         ui.out.ring = Some((q, radius));
     }
     let label = format!("{}, {}", title(i), ago(ui.st, i.at));
+    if ui.st.clip_batch.active() {
+        let checked = ui.st.clip_batch.contains(i.id);
+        if checked && ui.p.sees(q) {
+            ui.chosen(q, radius, 0.15);
+        }
+        ui.spot(q, &label, radius, Act::StashChooseItem(i.id)).role = Role::Toggle(checked);
+        return;
+    }
     let s = ui.spot(q, &label, radius, Act::Paste(i.id));
     s.role = Role::Radio(on);
     s.alt = Act::Open(What::Menu(Menu::Stash(i.id)));
     s.take = Some(i.id);
+}
+fn batch_check(ui: &Ui, id: u64, r: Rect) {
+    if ui.st.clip_batch.contains(id) {
+        ui.p.fill(r, 6.0, ui.c.accent);
+        ui.p.icon(g::CHECK, r, 11.0, ui.c.on_accent);
+    } else {
+        ui.plate(r, 6.0, ui.c.well);
+        ui.p.stroke(r, 6.0, 1.5, ui.c.dim);
+    }
 }
 fn row(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     let (st, c) = (ui.st, ui.c);
@@ -182,7 +221,12 @@ fn row(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     tile(ui, i, r.cut_left(44.0).center(43.0, 43.0), 10.0);
     r.cut_left(12.0);
     r.cut_right(5.0);
-    if n == st.selected {
+    if st.clip_batch.active() {
+        batch_check(ui, i.id, r.cut_right(30.0).center(20.0, 20.0));
+        if i.pinned {
+            ui.p.icon(g::PIN, r.cut_right(18.0), 12.0, c.accent);
+        }
+    } else if n == st.selected {
         r.cut_right(ACTIONS);
     } else if i.pinned {
         ui.p.icon(g::PIN, r.cut_right(18.0), 12.0, c.accent);
@@ -202,8 +246,11 @@ fn cell(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     let mut a = q.inset(5.0, 5.0);
     let line = a.cut_bottom(20.0);
     tile(ui, i, a, 11.0);
+    if st.clip_batch.active() {
+        batch_check(ui, i.id, rect(a.right() - 25.0, a.y + 5.0, 20.0, 20.0));
+    }
     if i.pinned {
-        let b = rect(a.right() - 25.0, a.y + 5.0, 20.0, 20.0);
+        let b = rect(a.right() - if st.clip_batch.active() { 50.0 } else { 25.0 }, a.y + 5.0, 20.0, 20.0);
         ui.p.fill(b, 10.0, c.accent);
         ui.p.icon(g::PIN, b, 10.0, c.on_accent);
     }

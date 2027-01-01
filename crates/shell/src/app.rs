@@ -2862,6 +2862,7 @@ impl App {
         match p.what {
             What::Switcher => self.clear_switch(),
             What::Start => self.theirs.closed(),
+            What::Clips => self.st.clip_batch.cancel(),
             _ => {}
         }
         self.commit_field();

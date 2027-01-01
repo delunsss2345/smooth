@@ -199,11 +199,13 @@ impl App {
         let st = &mut self.st;
         let on = st.clips.get(st.selected).copied();
         st.clips = st.stash.find(st.draft(Field::Clips), st.sort);
+        st.clip_batch.retain_visible(&st.clips);
         let at = on.and_then(|o| st.clips.iter().position(|c| *c == o));
         st.selected = at.unwrap_or(st.selected.min(st.clips.len().saturating_sub(1)));
         self.dirty |= topic::LISTS;
     }
     pub fn open_clips(&mut self) {
+        self.st.clip_batch.cancel();
         self.st.drafts.insert(Field::Clips, TextBox::default());
         self.st.now = util::local_now();
         self.sort_clips(Sort::All);
@@ -212,6 +214,34 @@ impl App {
     pub fn sort_clips(&mut self, s: Sort) {
         self.st.sort = s;
         self.first_clip();
+    }
+    pub fn toggle_clip_batch(&mut self) {
+        if self.st.clip_batch.active() {
+            self.st.clip_batch.cancel();
+        } else {
+            self.st.clip_batch.start();
+            self.st.peek = false;
+        }
+        self.show_focus(None);
+        self.reveal = true;
+        self.dirty |= topic::VIEW;
+    }
+    pub fn choose_clip(&mut self, id: u64) {
+        if self.st.clips.contains(&id) {
+            self.st.clip_batch.toggle(id);
+            self.dirty |= topic::VIEW;
+        }
+    }
+    pub fn delete_chosen_clips(&mut self) {
+        self.st.clip_batch.retain_visible(&self.st.clips);
+        let ids = self.st.clip_batch.take();
+        if !ids.is_empty() {
+            let gone = self.st.stash.remove_many(&ids);
+            self.forget_pictures(gone);
+        }
+        self.show_focus(None);
+        self.reveal = true;
+        self.dirty |= topic::VIEW;
     }
     pub fn peek(&mut self) {
         self.st.peek = !self.st.peek && !self.st.clips.is_empty();
@@ -234,7 +264,7 @@ impl App {
             return;
         }
         let Some((h, slot, Some(place @ Place::Body(_)))) = self.hover else { return };
-        let Some(Act::Paste(id)) = self.screens.iter().find(|s| s.input == h).and_then(|s| s.spot(slot, place)).map(|(s, _)| s.act.clone()) else { return };
+        let Some(Act::Paste(id) | Act::StashChooseItem(id)) = self.screens.iter().find(|s| s.input == h).and_then(|s| s.spot(slot, place)).map(|(s, _)| s.act.clone()) else { return };
         if let Some(i) = self.st.clips.iter().position(|c| *c == id).filter(|i| *i != self.st.selected) {
             self.st.selected = i;
             self.dirty |= topic::VIEW;
@@ -269,15 +299,23 @@ impl App {
             _ => {
                 let Some(id) = on else { return false };
                 let text = self.st.drafts.get(&Field::Clips);
-                let act = match k {
-                    VK_RETURN if ctrl => Act::StashCopy(id),
-                    VK_RETURN => Act::Paste(id),
-                    VK_P if ctrl => Act::StashPin(id),
-                    VK_SPACE if !ctrl && self.st.draft(Field::Clips).is_empty() => Act::Peek,
-                    // These belong to the text of the search as long as they can do something there.
-                    VK_C if ctrl && text.is_none_or(|t| t.selected().is_empty()) => Act::StashCopy(id),
-                    VK_DELETE if text.is_none_or(|t| t.selected().is_empty() && t.caret == t.len()) => Act::StashDelete(id),
-                    _ => return false,
+                let act = if self.st.clip_batch.active() {
+                    match k {
+                        VK_RETURN if !ctrl => Act::StashChooseItem(id),
+                        VK_SPACE if !ctrl && self.st.draft(Field::Clips).is_empty() => Act::StashChooseItem(id),
+                        _ => return false,
+                    }
+                } else {
+                    match k {
+                        VK_RETURN if ctrl => Act::StashCopy(id),
+                        VK_RETURN => Act::Paste(id),
+                        VK_P if ctrl => Act::StashPin(id),
+                        VK_SPACE if !ctrl && self.st.draft(Field::Clips).is_empty() => Act::Peek,
+                        // These belong to the text of the search as long as they can do something there.
+                        VK_C if ctrl && text.is_none_or(|t| t.selected().is_empty()) => Act::StashCopy(id),
+                        VK_DELETE if text.is_none_or(|t| t.selected().is_empty() && t.caret == t.len()) => Act::StashDelete(id),
+                        _ => return false,
+                    }
                 };
                 // Not also a character for the search.
                 self.key_used = k == VK_SPACE;

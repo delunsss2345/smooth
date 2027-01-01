@@ -392,6 +392,9 @@ impl App {
                 let gone = self.st.stash.clear();
                 self.forget_pictures(gone);
             }
+            Act::StashChoose => self.toggle_clip_batch(),
+            Act::StashChooseItem(id) => self.choose_clip(id),
+            Act::StashDeleteChosen => self.delete_chosen_clips(),
             Act::TodoDone(i) => {
                 if let Some(t) = self.st.todos.get_mut(i) {
                     t.done ^= true;
