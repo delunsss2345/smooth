@@ -1,0 +1,50 @@
+name: Verify clipboard batch selection
+on:
+  push:
+    branches: [verify/stash-batch-delete-2600]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: -Dwarnings -Ctarget-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: check-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked --keep-going
+      - run: cargo test --workspace --locked
+      - run: cargo build -p smooth-shell --profile fast --locked
+      - name: Render selection list and picture grid
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path screenshots -Force | Out-Null
+          $cases = @(
+            @('clips-batch', 'batch-dark.png', 'en'),
+            @('clips-batch', 'batch-light.png', 'light', 'de'),
+            @('clips-batch-pictures', 'batch-pictures.png', 'en'),
+            @('clips', 'ordinary-clipboard.png', 'light')
+          )
+          foreach ($case in $cases) {
+            $name = $case[0]
+            $file = Join-Path (Get-Location) "screenshots/$($case[1])"
+            $opts = @($case | Select-Object -Skip 2)
+            & target\fast\smooth.exe --render $name $file @opts 2>&1 | Tee-Object -FilePath screenshots/render.log -Append
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path $file)) { throw "Unable to render $name" }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stash-batch-selection-screenshots
+          path: screenshots/
