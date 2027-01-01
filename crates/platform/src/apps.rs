@@ -129,7 +129,7 @@ pub fn sort_into_folders(apps: &mut [App]) {
                     walk(&p, name.as_deref(), depth + 1, shown, skip, out);
                 }
             } else if p.extension().is_some_and(|e| ["lnk", "url", "appref-ms"].iter().any(|x| e.eq_ignore_ascii_case(x))) {
-                out.extend(shown(&p).map(|n| (n, folder.map(str::to_string))));
+                out.extend(shown(&p).map(|n| (smooth_core::applist::shortcut_name(&n).to_owned(), folder.map(str::to_string))));
             }
         }
     }
@@ -163,7 +163,8 @@ pub fn installed() -> Vec<App> {
                 let Ok(name) = i.GetDisplayName(SIGDN_NORMALDISPLAY) else { continue };
                 let i = i.cast::<IShellItem2>().ok();
                 let get = |k| i.as_ref().map(|i| prop(i, k)).unwrap_or_default();
-                let mut a = App { id: take(id), name: take(name), target: get(&PKEY_Link_TargetParsingPath), ..Default::default() };
+                let name = take(name);
+                let mut a = App { id: take(id), name: smooth_core::applist::shortcut_name(&name).to_owned(), target: get(&PKEY_Link_TargetParsingPath), ..Default::default() };
                 if a.id.contains('!') {
                     a.place = get(&PACKAGE_PLACE);
                     a.remove = removable(get(&PACKAGE_NAME));
@@ -387,6 +388,12 @@ pub fn icon(id: &str, px: i32, light: bool) -> Option<Pixels> {
         if let Some(p) = drawn(&it, px) {
             return Some(image::trim(p));
         }
+        // A stale icon location on a shortcut can leave only the generic shell picture.
+        if Path::new(id).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
+            if let Some(p) = target_icon(&it, px) {
+                return Some(image::trim(p));
+            }
+        }
         let f: IShellItemImageFactory = it.cast().ok()?;
         let b = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY).ok()?;
         let p = image::from_hbitmap(b);
@@ -394,6 +401,15 @@ pub fn icon(id: &str, px: i32, light: bool) -> Option<Pixels> {
         p.map(image::trim)
     }
 }
+fn target_icon(link: &IShellItem, px: i32) -> Option<Pixels> {
+    let target = prop(&link.cast().ok()?, &PKEY_Link_TargetParsingPath);
+    // Never follow another shortcut or ask for a network file.
+    if target.get(1..3) != Some(":\\") || !Path::new(&target).extension()?.eq_ignore_ascii_case("exe") {
+        return None;
+    }
+    in_file(&HSTRING::from(target), 0, px)
+}
+
 /// Is there an icon in this program, or in what a shortcut names? Some only give one to their windows.
 pub fn has_icon(path: &str) -> bool {
     let any = |p: PCWSTR| unsafe { ExtractIconExW(p, -1, None, None, 0) > 0 };
@@ -1002,6 +1018,16 @@ mod tests {
     fn programs_with_and_without_an_icon() {
         assert!(has_icon(&format!("{}\\explorer.exe", std::env::var("SystemRoot").unwrap())));
         assert!(!has_icon(&std::env::current_exe().unwrap().to_string_lossy()), "tests are built without one");
+    }
+    #[test]
+    fn a_shortcut_can_borrow_the_icon_of_its_target() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let path = std::env::temp_dir().join(format!("smooth-target-icon-{}.lnk", std::process::id()));
+        write_link(&path, &crate::util::explorer(), "", "").unwrap();
+        let link = item(&path.to_string_lossy()).unwrap();
+        let picture = target_icon(&link, 48);
+        let _ = std::fs::remove_file(path);
+        assert!(picture.is_some());
     }
     #[test]
     fn a_shortcut_of_a_program_without_an_icon_has_none_either() {

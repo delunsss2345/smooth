@@ -72,6 +72,11 @@ pub fn letters<'a>(names: impl Iterator<Item = &'a str>) -> Vec<(char, usize)> {
     out
 }
 
+/// The shell can include the shortcut extension in the display name.
+pub fn shortcut_name(name: &str) -> &str {
+    name.rsplit_once('.').filter(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("lnk")).map_or(name, |(stem, _)| stem)
+}
+
 /// Which folder an app is in, from the shortcuts in the Start menu: their names, and their folders if they are in one.
 /// A name that is found in more than one place belongs to none of them.
 pub fn homes(shortcuts: Vec<(String, Option<String>)>) -> HashMap<String, String> {
@@ -85,6 +90,13 @@ pub fn homes(shortcuts: Vec<(String, Option<String>)>) -> HashMap<String, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_last_shortcut_suffix_is_hidden() {
+        for (name, shown) in [("foobar2000.lnk", "foobar2000"), ("程式.2.LNK", "程式.2"), ("A.lnk.bak", "A.lnk.bak"), (".lnk", ".lnk"), ("Notepad", "Notepad")] {
+            assert_eq!(shortcut_name(name), shown);
+        }
+    }
 
     fn show(apps: &[(&str, &str)], open: &[&str]) -> Vec<String> {
         let open = open.iter().map(|s| s.to_string()).collect();
