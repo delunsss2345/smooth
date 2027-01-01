@@ -1149,8 +1149,7 @@ impl Overlay {
                 let r = self.edge.place((f.rect.w, f.rect.h), Seat { at, off: inside, ..Default::default() });
                 Some((r.x, r.y))
             };
-            let (lx, ly) = f.local(x, y).or_else(below)?;
-            Some((s, f.page.hit(lx, ly)))
+            smooth_core::layout::bar_hit(f.local(x, y), below, |x, y| f.page.hit(x, y)).map(|place| (s, place))
         })
     }
     pub fn spot(&self, s: Slot, p: Place) -> Option<(&Spot, Rect)> {

@@ -68,6 +68,15 @@ impl Edge {
     }
 }
 
+/// A point inside an island can land on the padding between a button and the screen edge.
+/// Keep a hit on the page itself ahead of one projected from the edge. Empty chrome still owns the point.
+pub fn bar_hit<T>(local: Option<(f32, f32)>, projected: impl FnOnce() -> Option<(f32, f32)>, hit: impl Fn(f32, f32) -> Option<T>) -> Option<Option<T>> {
+    if let Some((x, y)) = local {
+        return Some(hit(x, y).or_else(|| projected().and_then(|(x, y)| hit(x, y))));
+    }
+    projected().map(|(x, y)| hit(x, y))
+}
+
 /// Left, top, right and bottom, in pixels.
 pub type Sides = [i32; 4];
 
@@ -261,6 +270,25 @@ pub fn above_keyboard(screen: (i32, i32, i32, i32), keyboard: (i32, i32, i32, i3
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn padding_does_not_interrupt_a_button_on_the_way_to_the_edge() {
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            let size = edge.turn((84.0, 48.0));
+            let button = edge.place(size, Seat { at: 2.0, len: 38.0, off: 7.0, deep: 34.0 });
+            for offset in -8..=24 {
+                let p = edge.place(size, Seat { at: 20.0, off: offset as f32, ..Seat::default() });
+                let local = rect(0.0, 0.0, size.0, size.1).contains(p.x, p.y).then_some((p.x, p.y));
+                let target = bar_hit(local, || Some(edge.turn((20.0, 24.0))), |x, y| button.contains(x, y).then_some(1));
+                assert_eq!(target, Some(Some(1)), "{edge:?} at {offset}");
+            }
+        }
+    }
+    #[test]
+    fn direct_hits_win_and_blank_chrome_still_blocks_the_surface_behind_it() {
+        assert_eq!(bar_hit(Some((1.0, 2.0)), || panic!(), |_, y| Some(y)), Some(Some(2.0)));
+        assert_eq!(bar_hit(Some((1.0, 2.0)), || None, |_, _| None::<u8>), Some(None));
+        assert_eq!(bar_hit(None, || None, |_, _| None::<u8>), None);
+    }
     #[test]
     fn a_place_is_the_same_seen_from_every_edge() {
         let screen = (1920.0, 1080.0);
