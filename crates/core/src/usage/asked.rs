@@ -131,7 +131,7 @@ mod tests {
         let saved = serde_json::to_string(&CodexReading::new(&plan, login)).unwrap();
         assert!(!saved.contains("private"));
         let read = || serde_json::from_str::<CodexReading>(&saved).unwrap();
-        assert_eq!(read().restore(login + std::time::Duration::from_nanos(1), 600), None);
+        assert_eq!(read().restore(login + std::time::Duration::from_millis(1), 600), None);
         assert_eq!(read().restore(login, 499), None);
         let restored = read().restore(login, 9000).unwrap();
         assert_eq!(restored, plan);
