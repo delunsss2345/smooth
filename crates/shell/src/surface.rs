@@ -682,7 +682,7 @@ impl Page {
                     if let Some(m) = self.marquee.take() {
                         self.part_out(cx, m.2.visual.cast()?, soft)?;
                     }
-                    let m = Marquee::new(cx.gfx, r, k, &t, s, cx.st.rtl && reads_rtl(&t))?;
+                    let m = Marquee::new(cx.gfx, r, k, &t, s, reads_rtl(&t))?;
                     if soft {
                         fade(&m.visual, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                     }
