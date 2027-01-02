@@ -1,0 +1,44 @@
+name: Verify Alt+Space Start
+on:
+  push:
+    branches: [verify/alt-space-start-2687]
+permissions:
+  contents: read
+env:
+  RUSTFLAGS: -Dwarnings -Ctarget-feature=+crt-static
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: check-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked --keep-going
+      - run: cargo test --workspace --locked
+      - run: cargo build -p smooth-shell --profile fast --locked
+      - name: Render Settings Shortcuts (dark and light, German)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          $cases = @(
+            @{name="dark-en-off"; flags="en"},
+            @{name="light-en-on"; flags="light en set=general.alt_space_key=true"},
+            @{name="dark-de-on"; flags="de set=general.alt_space_key=true"}
+          )
+          foreach ($case in $cases) {
+            $file = "evidence/$($case.name).png"
+            $p = Start-Process -FilePath target/fast/smooth.exe -ArgumentList "--render settings-keys $file $($case.flags)" -Wait -PassThru -NoNewWindow -RedirectStandardError "evidence/$($case.name).log"
+            if ($p.ExitCode -ne 0 -or !(Test-Path $file)) { throw "Render failed: $($case.name)" }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: alt-space-settings
+          path: evidence/
